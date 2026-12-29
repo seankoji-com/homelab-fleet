@@ -109,6 +109,39 @@ test("a line that stops after “back and working” is reported, whether or not
   assert.equal(r.open().length, 0);
 });
 
+test("a bounce that nobody heard of does not put off the promised word about a stopped line", async () => {
+  for (const how of ["route down", "quiet hours"]) {
+    const s = await scene("Unheard Bounce " + how, "acme"),
+      jobs = three(s);
+    await s.send.acme(box("online"));
+    await s.play(6, "acme", box("offline"), jobs);
+    await s.play(4, "acme", box("online", true), jobs);
+    assert.match(last(s).text, /or if none of them does for an hour/);
+    const told = s.now(),
+      heard = s.said().length;
+    if (how === "route down") s.box.answer = 503;
+    else await hours(s, 1, 40, { hold: "all" });
+    // Down for a while and back, half an hour later. The route still believes that the machine is back.
+    await s.play(20, "acme", box("offline"), jobs);
+    await s.play(18, "acme", box("online", true), jobs);
+    const tries = s.said().length;
+    s.box.answer = 200;
+    if (how === "quiet hours") assert.equal(tries, heard);
+    while (s.said().length === tries && s.now() - told < 3 * HOUR)
+      await s.play(1, "acme", box("online", true), jobs);
+    const took = (s.now() - told) / MIN;
+    assert.ok(took <= 62, how + ": promised within an hour, took " + took);
+    assert.match(s.said().at(-1), /3 jobs have been stuck in line for over/);
+    // It stays a problem on the page until one of them starts.
+    await s.play(5, "acme", box("online", true), jobs);
+    assert.match(await s.page(), /1 problem open\. .*Not moving/);
+    start(jobs[0], "gpu-box", s.now());
+    await s.play(1, "acme", box("online", true), jobs);
+    assert.match(await s.page(), /Nothing needs you now/);
+    assert.equal(s.said().length, tries + 1);
+  }
+});
+
 test("a slow but moving line is not called stopped, and jobs of an hour and more do not bring a message each", async () => {
   for (const [long, most] of [
     [50, 3],
@@ -537,6 +570,23 @@ test("a wide hold is one message, and two long lines have titles that tell them 
     "opened: 1 job for arm-big waiting over 15 minutes",
     "opened: 1 job for gpu waiting over 15 minutes",
   ]);
+
+  // And so do two that end in the same minute.
+  const t = await scene("Two Ends", "cedar"),
+    pairs = ["gpu", "arm-big"].flatMap((l) =>
+      [1, 2].map((n) =>
+        job("cedar/app", l + " " + n, [...linux, l], t.now(), {
+          runner: "",
+        }),
+      ),
+    );
+  await t.play(17, "cedar", busy, pairs);
+  for (const j of pairs) start(j, "on-" + j.labels.at(-1), t.now());
+  await t.play(1, "cedar", busy, pairs);
+  assert.deepEqual(t.said().slice(2).sort(), [
+    "resolved: Recovered: 2 jobs for arm-big have started",
+    "resolved: Recovered: 2 jobs for gpu have started",
+  ]);
 });
 
 test("a message held while the collector slept says when it was true", async () => {
@@ -891,7 +941,7 @@ test("alerts from the previous Relay carry on: a stopped line is reported and a 
     `UPDATE covers SET facts = '["line","wait"]' WHERE event = 'eased'`,
   );
   s.relay.db.run(
-    "UPDATE incidents SET outlook = '{}', subject = json_remove(subject, '$.moved', '$.resumed')",
+    "UPDATE incidents SET outlook = '{}', subject = json_remove(subject, '$.moved', '$.started', '$.resumed')",
   );
   await s.play(62, "acme", box("online", true), jobs);
   assert.match(s.said().at(-1), /3 jobs have been stuck in line/);

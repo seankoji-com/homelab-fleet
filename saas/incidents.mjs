@@ -319,7 +319,23 @@ export function conditions(db, ws, now, open = []) {
     if ((x.kind === "busy" || x.queue) && long.has(lineOf(j)))
       into(pools, lineOf(j), [j, x.queue || x]);
   }
-  for (const x of inLine(open, d, diag, s, at, held)) {
+  // The earliest "it is back, and Relay tells you if nothing starts" that is still the last word on some route.
+  const promised = (id) => {
+    const last = new Map(
+      db
+        .all(
+          "SELECT d.channel, d.delivered, k.event FROM covers k JOIN deliveries d ON d.id = k.delivery WHERE k.incident = ? AND d.delivered IS NOT NULL ORDER BY d.delivered, d.rowid",
+          id,
+        )
+        .map((r) => [r.channel, r]),
+    );
+    return Math.min(
+      ...[...last.values()]
+        .filter((r) => r.event === "eased")
+        .map((r) => r.delivered),
+    );
+  };
+  for (const x of inLine(open, d, diag, s, at, held, promised)) {
     add(x.key, x);
     // What the backlog of a fixed problem still waits for has been said once.
     for (const key of x.pools)
@@ -535,7 +551,7 @@ function heldBack(list, diag, at, old, proven) {
 
 // Alerts whose cause has gone while their jobs still wait, like any other job, for a runner to be free.
 // The page changes with the same reading. It is not "recovered" until the last of those jobs has started.
-function inLine(open, d, diag, s, at, held) {
+function inLine(open, d, diag, s, at, held, promised) {
   const out = [],
     limit = s.longWait * MINUTE,
     allow = Math.max(limit, STANDING),
@@ -571,12 +587,17 @@ function inLine(open, d, diag, s, at, held) {
         ),
       ],
       // When one of these very jobs last started. Others starting says nothing about them.
-      moved = Math.max(
-        since,
-        i.s.moved || 0,
+      started = Math.max(
+        i.s.started || 0,
         ...[...d.running, ...d.recent]
           .filter((j) => i.s.jobs.includes(j.id))
           .map((j) => Math.min(j.start || 0, at)),
+      ),
+      // The hour runs from the fix. If the machine bounced since a route was last told that it is back, and that
+      // route never heard of the bounce, it runs from what the route was told.
+      moved = Math.max(
+        Math.min(i.kind === "stuck" ? i.s.moved : since, promised(i.id)),
+        started,
       ),
       still = was !== "undispatched" && busy.length > 0 && at - moved > allow;
     // A long wait that Relay cannot call fixed is a problem in its own right.
@@ -628,6 +649,7 @@ function inLine(open, d, diag, s, at, held) {
         name: first.name,
         since,
         moved,
+        started,
         resumed,
         back: since,
         queued: i.s.queued || busy.length > 0,
@@ -1069,8 +1091,13 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
         i.opened,
       ),
     ),
+    // Two alerts can end in one minute, so several jobs are named by their label, as in the title that opened it.
+    kinds = [...new Set(i.s.wants.map((w) => lineName(w, false)))],
     ran = began.length
-      ? named(began) + (began.length === 1 ? " has started" : " have started")
+      ? named(began) +
+        (began.length === 1
+          ? " has started"
+          : (kinds.length === 1 ? kinds[0] : "") + " have started")
       : "Jobs like this are starting again";
   const over = jobs.length + lost.length > 0;
 

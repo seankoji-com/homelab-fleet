@@ -404,8 +404,8 @@ export const incident = (ctx, i, deliveries, related = [], routes = []) => {
                 ? "The runner took other work"
                 : "Fixed. Jobs still in line",
             ],
-            ...(s.moved > s.since
-              ? [[s.moved, "A job in that line last started"]]
+            ...(s.started > s.since
+              ? [[s.started, "A job in that line last started"]]
               : []),
           ]
         : []),
