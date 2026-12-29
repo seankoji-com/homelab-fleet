@@ -1,0 +1,488 @@
+<script>
+  // The owner's own machines. The household server replaces this block with an empty list.
+  // <private-names>
+  const privateMachines = {
+    imac: ["desktop", "27″ iMac · 2017"],
+    maclab: ["laptop-13", "13″ MacBook Pro · M1"],
+    mbp: ["laptop-16", "16″ MacBook Pro · M3"],
+    bosgame: ["mini", "Bosgame EffiZen"],
+    optiplex: ["sff", "OptiPlex 7000 SFF"],
+    mint: ["tower-glass", "Mint · Fractal Torrent"],
+  };
+  // </private-names>
+  function ownMachine(name) {
+    const key = name.toLowerCase().split("-")[0];
+    return Object.hasOwn(privateMachines, key) ? privateMachines[key] : null;
+  }
+  const hardware = (name) => ownMachine(name)?.[1] || "Runner";
+  // All models share the scene's projection. Paint details in local face coordinates.
+  function machineModel(name, x, z, size, o) {
+    const own = ownMachine(name),
+      kind = own?.[0] || o.model || "tower",
+      large = kind === "laptop-16",
+      busy = o.k === "busy",
+      off = o.k === "unknown";
+    const accent = off
+        ? "#82909f"
+        : o.slow
+          ? "#ff835e"
+          : busy
+            ? "#5dfff0"
+            : "#8ebeda",
+      scale = (size / 70) * (kind === "laptop-13" ? 13 / 16 : 1);
+    const angle = kind === "tower-glass" ? 0.21 : 0,
+      cs = Math.cos(angle),
+      sn = Math.sin(angle);
+    const point = (a, b, h) =>
+      P(
+        x + (a * cs - b * sn) * scale,
+        z + (a * sn + b * cs) * scale,
+        h * scale,
+      );
+    c.save();
+    c.globalAlpha *= o.dim ? 0.38 : off ? 0.54 : 1;
+    c.lineJoin = "round";
+    const face = (origin, u, v, paint) => {
+      c.save();
+      c.transform(
+        u[0] - origin[0],
+        u[1] - origin[1],
+        v[0] - origin[0],
+        v[1] - origin[1],
+        ...origin,
+      );
+      paint();
+      c.restore();
+    };
+    const rect = (a, b, w, h, r, color, edge) => {
+      c.beginPath();
+      c.roundRect(a, b, w, h, r);
+      c.fillStyle = color;
+      c.fill();
+      if (edge) {
+        c.lineWidth = 0.85;
+        c.strokeStyle = edge;
+        c.stroke();
+      }
+    };
+    const metal = (w, ...colors) =>
+      lg2(
+        -w / 2,
+        0,
+        w / 2,
+        0,
+        colors.map((col, i) => [i / (colors.length - 1), col]),
+      );
+    const silver = "#f1f8ff",
+      ink = "#07111d";
+    function box(w, d, bottom, h, front, top, side, finish, roof, flank) {
+      let y = bottom + h;
+      face(
+        point(w / 2, d / 2, y),
+        point(w / 2, d / 2 - 1, y),
+        point(w / 2, d / 2, y - 1),
+        () => {
+          rect(0, 0, d, h, 1, side, "#7797aa");
+          flank?.();
+        },
+      );
+      face(point(0, 0, y), point(1, 0, y), point(0, 1, y), () => {
+        rect(-w / 2, -d / 2, w, d, 1.3, top, "#c8e2f3");
+        roof?.();
+      });
+      face(
+        point(0, d / 2, y),
+        point(1, d / 2, y),
+        point(0, d / 2, y - 1),
+        () => {
+          rect(-w / 2, 0, w, h, 1.2, front, "#a8c2d4");
+          finish?.();
+        },
+      );
+    }
+    const base = point(0, 0, 1);
+    glow(
+      ...base,
+      size * S * 0.74,
+      size * S * 0.37,
+      busy ? accent + "66" : "#071522aa",
+    );
+    const laptop = kind === "laptop-13" || kind === "laptop-16";
+    if (laptop || kind === "desktop") {
+      if (laptop) {
+        box(
+          66,
+          42,
+          1,
+          3,
+          large ? "#737682" : "#e0e2e6",
+          large
+            ? metal(66, "#41434c", "#767982", "#434651")
+            : metal(66, "#92969e", "#dbdce0", "#a0a5ac"),
+          large ? "#353840" : "#83878e",
+          null,
+          () => {
+            rect(-26, -16, 52, 22, 2, ink);
+            for (let i = 0; i < 12; i++)
+              for (let j = 0; j < 5; j++)
+                rect(-25 + i * 4.2, -15 + j * 4, 3.5, 3.2, 0.5, "#34485c");
+            rect(
+              -10,
+              7,
+              20,
+              12,
+              1,
+              large ? "#61636c" : "#c5c7cb",
+              large ? "#41434a" : "#92959c",
+            );
+            if (!large) rect(-24, -15, 48, 2, 0.6, "#65727c");
+            else
+              for (let side of [-1, 1])
+                for (let i = 0; i < 9; i++)
+                  rect(side * 29 - 1, -15 + i * 2.3, 2, 0.8, 0.3, "#282b33");
+          },
+        );
+      } else {
+        box(24, 18, 1, 2, silver, "#a3b5c9", "#536b82");
+        box(13, 4, 3, 17, metal(13, "#687e93", silver), "#b4cbdc", "#42596e");
+      }
+      const b = laptop ? -19 : 1,
+        y = laptop ? 47 : 62;
+      face(point(0, b, y), point(1, b, y), point(0, b, y - 1), () => {
+        rect(
+          -36,
+          0,
+          73,
+          46,
+          3,
+          large ? "#454854" : "#9fa4ae",
+          large ? "#9296a2" : silver,
+        );
+        rect(-36, 0, 72, 46, 3, ink);
+        const h = large ? 41 : laptop ? 38 : 34;
+        rect(
+          large ? -34.5 : -33,
+          large ? 1.5 : 3,
+          large ? 69 : 66,
+          h,
+          1,
+          lg2(
+            -30,
+            1,
+            26,
+            40,
+            !laptop
+              ? [
+                  [0, "#ffbf44"],
+                  [0.36, "#ff630b"],
+                  [0.73, "#ef1d0f"],
+                  [1, "#620e51"],
+                ]
+              : [
+                  [0, large ? "#1c123b" : "#102045"],
+                  [0.54, large ? "#6245a8" : "#195285"],
+                  [1, accent],
+                ],
+          ),
+        );
+        c.save();
+        c.clip();
+        if (!laptop) {
+          for (let i = 0; i < 3; i++) {
+            c.beginPath();
+            c.moveTo(-37, 6 + i * 10);
+            c.bezierCurveTo(3, 15 + i * 8, -4, 38, 38, 24 + i * 9);
+            c.lineTo(38, 43);
+            c.lineTo(-37, 43);
+            c.fillStyle = ["#db191790", "#a3074980", "#162649"][i];
+            c.fill();
+          }
+          for (let i = 0; i < 13; i++)
+            rect(-13 + i * 2, 34, 1.6, 1.6, 0.4, i % 2 ? silver : "#59bbef");
+        } else
+          for (let i = 0; i < 13; i++) {
+            c.beginPath();
+            c.moveTo(-34, 14 + i * 2);
+            c.bezierCurveTo(-5, 51 + i, 1, -4 + i * 2, 35, 9 + i * 2);
+            c.strokeStyle = i === 3 ? silver : accent + "a0";
+            c.lineWidth = i === 3 ? 1.5 : 0.72;
+            c.stroke();
+          }
+        c.restore();
+        if (large) rect(-5, 0, 10, 4.8, 1.4, ink);
+        if (!laptop) {
+          rect(-36, 38, 72, 8, 1, metal(72, "#96aabf", silver, "#a3b9c9"));
+          rect(-1.6, 40, 3.2, 3.5, 1.5, ink);
+        }
+      });
+    } else if (kind === "mini") {
+      box(
+        53,
+        44,
+        3,
+        21,
+        metal(53, "#334760", "#162337", "#394856"),
+        metal(53, "#738598", "#bac8d0", "#53687a"),
+        "#1f3141",
+        () => {
+          rect(-22, 7, 7, 7, 4, ink, accent);
+          for (let a of [-9, 1, 12]) rect(a, 9, 7, 3, 1, ink, "#7290a6");
+          rect(13, 10, 5, 1, 0, "#69c4ff");
+        },
+        () => {
+          rect(-23, -19, 46, 38, 4, "#142335", "#d4e2ec");
+          for (let i = -18; i <= 18; i += 3)
+            rect(i, -15, 1, 30, 0.4, "#405365");
+          rect(-19, -6, 38, 12, 2, "#172536");
+          c.fillStyle = silver;
+          c.font = "bold 7px system-ui";
+          if (own) c.fillText("BOSGAME", -18, 2, 36);
+        },
+        () => {
+          for (let i = 3; i < 42; i += 3) rect(i, 4, 1.6, 13, 0.6, ink);
+        },
+      );
+    } else if (kind === "sff") {
+      box(
+        61,
+        43,
+        1,
+        17,
+        "#131a23",
+        metal(61, "#202732", "#334051", "#182536"),
+        "#101822",
+        () => {
+          for (let i = -25; i < 1; i += 2)
+            line([i, 2], [i + 4, 14], "#445261", 0.85);
+          rect(-16, 4, 8, 8, 4, ink, "#8d9aaa");
+          c.fillStyle = silver;
+          c.font = "bold 3px system-ui";
+          if (own) c.fillText("DELL", -15.6, 9, 7);
+          rect(6, 4, 17, 1, 0, ink);
+          rect(22, 10, 2, 2, 1, accent);
+          for (let i = 0; i < 3; i++)
+            rect(6 + i * 5, 10, 3, 2, 0.4, ink, "#66819a");
+        },
+      );
+    } else {
+      const gpu = kind === "tower-glass",
+        w = 31,
+        d = 54,
+        h = 56;
+      box(
+        w,
+        d,
+        2,
+        h,
+        metal(w, "#354657", "#132030", "#243341"),
+        "#526579",
+        "#101e2e",
+        () => {
+          rect(-14, 1, 28, 54, 2, ink);
+          for (let i = 0; i < 8; i++) {
+            const x = -12 + i * 3.4,
+              y = 24 - i * 2.3;
+            line([x, 54], [x, y], "#758290", 1.25);
+            line([x, y], [-13 + i * 1.8, 2], "#9aa4b0", 1.15);
+            line([x, y], [13, Math.max(2, y - 21)], "#445162", 0.9);
+          }
+          rect(-10, 42, 10, 4, 0.4, "#a6acb0");
+        },
+        null,
+        () => {
+          if (gpu) {
+            rect(3, 3, d - 6, h - 6, 2, "#081423", "#425875");
+            const rgb = lg2(0, 9, 0, 32, [
+              [0, "#00ffbe"],
+              [0.34, "#24bfff"],
+              [0.68, "#ff23b0"],
+              [1, "#ff6939"],
+            ]);
+            rect(9, 4, 36, 1.6, 1, metal(60, "#fe37fc", "#14c6ff", "#50ff80"));
+            rect(22, 10, 17, 20, 1, "#273348");
+            for (let i = 0; i < 4; i++) rect(11 + i * 4, 10, 2, 20, 1, rgb);
+            rect(7, 7, 36, 36, 1, "#674aff19");
+            for (let i = 0; i < 5; i++)
+              line([25, 13 + 3 * i], [36, 13 + 3 * i], "#80a4cb", 0.6);
+            rect(
+              9,
+              9,
+              16,
+              22,
+              2,
+              lg2(8, 0, 26, 0, [
+                [0, "#d52aff09"],
+                [0.5, "#3caaff55"],
+                [1, "#fe457a10"],
+              ]),
+            );
+
+            rect(6, 32, 38, 12, 1, "#324556");
+            rect(7, 33, 36, 1, 0, "#31cbff");
+            c.fillStyle = silver;
+            c.font = "bold 6px system-ui";
+            if (own) c.fillText("RTX 4070", 10, 41, 30);
+          }
+        },
+      );
+    }
+    const a = point(-25, 25, 1),
+      b = point(25, 25, 1);
+    line(a, b, o.lit ? "#ffc277" : "#384f68", 4 * S * scale);
+    if (!off) {
+      const t = busy ? clamp(o.fill, 0.08, 1) : 0.09,
+        end = a.map((n, i) => n + (b[i] - n) * t);
+      line(a, end, accent, 2.6 * S * scale);
+      glow(...end, 6 * S * scale, 5 * S * scale, accent + "bf");
+      if (busy && !o.dim) lights.push([a, end, cx0, cy0, o.slow]);
+    }
+    c.restore();
+  }
+</script>
+
+<style>
+  .relay-tags {
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    flex-wrap: wrap;
+    vertical-align: middle;
+    max-width: 100%;
+    line-height: 1.3;
+  }
+  .relay-mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    vertical-align: middle;
+    font: 600 11px system-ui;
+    color: #d4e8f2;
+  }
+  .relay-mark svg {
+    display: block;
+    width: 20px;
+    height: 20px;
+    flex: none;
+  }
+  .relay-mark svg.wide {
+    width: 32px;
+  }
+  .relay-tags .custom-tag {
+    font: inherit;
+    overflow-wrap: anywhere;
+    min-width: 0;
+    border: 1px solid #99c5e636;
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #c1d8e6;
+  }
+  .relay-tags .relay-mark:hover {
+    filter: brightness(1.25);
+  }
+</style>
+<script>
+  const runnerMarks = new Map(
+    Object.entries({
+      linux:
+        '<path fill="#101621" stroke="#b4cad8" d="M6 19C1 17 6 13 7 9C6 3 8 1 12 1s5 3 5 8q8 10 0 11Q11 24 6 19"/> <ellipse cx="12" cy="15" rx="5.6" ry="6.8" fill="#f5f7fa"/><path stroke="white" stroke-width="3" stroke-linecap="round" d="M10 6v1m4-1v1"/><path stroke="#122033" stroke-width="1.4" stroke-linecap="round" d="M10.5 7h0m3 0h0"/><path fill="#ffbc37" d="M8.5 9Q12 6 15.5 9L12 11ZM5 16L1 21l8 2 1-2zm14 0 4 5-8 2-1-2z"/>',
+      macos:
+        '<path fill="#edf5ff" d="M17.1.6q.1 4.8-5 5.4Q12.2 1.7 17.1.6M21 8.1C16.5 11 18 16 22 17c-4.8 10.7-6.5 4.7-10 5.1-3.1 0-4.4 4.6-8.5-3.7C.2 11.4 3.4 5.7 8.1 5.8c1.9 0 2.9 1.1 4.2 1.1 2.1 0 5.5-3 8.7 1.2"/>',
+      windows:
+        '<path fill="#56bfff" d="M2 3h9v9H2zm10.5 0h9v9h-9zM2 13.5h9v9H2zm10.5 0h9v9h-9z"/>',
+      ubuntu:
+        '<circle cx="12" cy="12" r="11.6" fill="#f35c22"/><circle cx="12" cy="12" r="6" stroke="white" stroke-width="2" fill="none"/>' +
+        [0, 120, 240]
+          .map(
+            (a) =>
+              '<g transform="rotate(' +
+              a +
+              ' 12 12)"><path stroke="#f35c22" d="M12 4v4"/><circle cx="12" cy="19" r="2.4" fill="white" stroke="#f35c22"/></g>',
+          )
+          .join(""),
+      docker:
+        '<path fill="#49baff" d="M1 12h14q3 0 4-1-1.4-2.4 0-5 2.4 1 2.7 3Q23 8.8 24 10q-1 2.8-4.6 2.8Q16.8 21 9 21 1.8 21 1 12M2 8.5h3v3H2zm3.5 0h3v3h-3zm3.5 0h3v3H9zm3.5 0h3v3h-3zM5.5 5h3v3h-3zM9 5h3v3H9zm0-3.5h3v3H9z"/><circle cx="5" cy="15" r="1" fill="#062239"/>',
+      xcode:
+        '<rect x="1" y="1" width="22" height="22" rx="5" fill="#217ed6"/><path d="M3 16h18M5 20 14 4m5 16L10 4" stroke="white" fill="none" stroke-width="1.7"/><path d="M6 8l12 12" stroke="#183555" stroke-width="3"/><path d="M3 11L10 4l3 2-8 8" fill="#ccedff"/>',
+      webgl:
+        '<g stroke="#ff887c" fill="none" stroke-width="1.6"><ellipse cx="12" cy="12" rx="11" ry="7"/><path d="M5 12h14m-7-7q-9 7 0 14 9-7 0-14Z"/></g>',
+      "self-hosted":
+        '<path stroke="#9bb9ce" fill="none" stroke-width="1.8" d="M3 3h18v7H3zM3 14h18v7H3zM6 6.5h3m-3 11h3"/>',
+    }),
+  );
+  // Architecture badges use vendor-neutral chip outlines and drawn wordmarks.
+  for (const [key, mark, color] of [
+    [
+      "x64",
+      "M5 9l5 7m0-7-5 7m13-8q-6-1-6 5a3 3 0 1 0 0-.2M24 8l-4 6h7m-2-4v7",
+      "#7ddffb",
+    ],
+    [
+      "x86",
+      "M5 9l5 7m0-7-5 7M15 12q-5-4 0-5 5 1 0 5-6 4 0 5 6-1 0-5M26 8q-6-1-6 5a3 3 0 1 0 0-.2",
+      "#7ddffb",
+    ],
+    [
+      "arm64",
+      "M4 17l2-9 2 9m-3-3h2m3 3V8q6 0 0 5l3 4m2 0V8l2 5 2-5v9M25 8q-4 1-4 6a2 2.8 0 1 0 0-.2M30 8l-3 6h5m-2-3v6",
+      "#c6a5ff",
+    ],
+  ]) {
+    const width = key === "arm64" ? 36 : 32;
+    runnerMarks.set(
+      key,
+      '<rect x="1" y="4" width="' +
+        (width - 2) +
+        '" height="16" rx="3" fill="' +
+        color +
+        '14" stroke="' +
+        color +
+        '"/><path stroke="' +
+        color +
+        '" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" d="M8 2v2m5-2v2m5-2v2m5-2v2M8 20v2m5-2v2m5-2v2m5-2v2 ' +
+        mark +
+        '"/>',
+    );
+  }
+  const tagAliases = new Map([
+    ["has-webgl", "webgl"],
+    ["has-docker", "docker"],
+    ["amd64", "x64"],
+    ["x86_64", "x64"],
+    ["aarch64", "arm64"],
+  ]);
+  function runnerTag(label) {
+    const exact = esc(label),
+      raw = label.toLowerCase(),
+      match = /^(ubuntu|macos|windows|xcode)-(latest|\d+(?:\.\d+)*)$/.exec(raw);
+    const key = match?.[1] ?? (tagAliases.get(raw) || raw);
+    const mark = runnerMarks.get(key);
+    if (!mark) return '<span class="custom-tag">' + exact + "</span>";
+    const width =
+      key === "arm64" ? 36 : key === "x64" || key === "x86" ? 32 : 24;
+    return (
+      '<span class="relay-mark" role="img" title="' +
+      exact +
+      '" aria-label="' +
+      exact +
+      '"><svg aria-hidden="true" class="' +
+      (width > 24 ? "wide" : "") +
+      '" viewBox="0 0 ' +
+      width +
+      ' 24">' +
+      mark +
+      "</svg>" +
+      (match?.[2] || "") +
+      "</span>"
+    );
+  }
+  function runnerTags(labels, omitDefault = true) {
+    const list = omitDefault
+      ? labels.filter((l) => l.toLowerCase() !== "self-hosted")
+      : labels;
+    return (
+      '<span class="relay-tags">' +
+      (list.length ? list : labels).map(runnerTag).join("") +
+      "</span>"
+    );
+  }
+</script>

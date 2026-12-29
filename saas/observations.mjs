@@ -1,0 +1,501 @@
+// Turns collector uploads into durable workspace history, and history into the live snapshot.
+import { randomUUID } from "node:crypto";
+import { runnerKey } from "../lib/diagnosis.js";
+
+export const FRESH = 180000;
+const GAP = 300000;
+const DAY = 86400000;
+
+export class Refused extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+const bad = (what) => new Refused(400, "invalid", "Invalid " + what);
+
+// Uploads come from machines we do not control. Everything is bounded and typed before storage.
+export function parse(body) {
+  const text = (v, max, what) => {
+    if (
+      typeof v !== "string" ||
+      v.length > max ||
+      /[\u0000-\u001f\u007f]/.test(v)
+    )
+      throw bad(what);
+    return v;
+  };
+  const int = (v, what) => {
+    if (!Number.isSafeInteger(v) || v < 0) throw bad(what);
+    return v;
+  };
+  const maybe = (v, what) => (v == null ? null : int(v, what));
+  const labels = (v) => {
+    if (!Array.isArray(v) || v.length > 50) throw bad("labels");
+    return v.map((l) => text(l, 256, "label"));
+  };
+  const repo = (v) => {
+    text(v, 200, "repository");
+    if (!/^[\w-][\w.-]*\/(?!\.{1,2}$)[\w.-]+$/.test(v)) throw bad("repository");
+    return v;
+  };
+  const list = (v, max, what) => {
+    if (!Array.isArray(v) || v.length > max) throw bad(what);
+    return v;
+  };
+  if (!body || typeof body !== "object" || body.v !== 1) throw bad("version");
+  const problem = body.problem
+    ? {
+        code: text(body.problem.code, 40, "problem"),
+        message: text(body.problem.message, 300, "problem"),
+      }
+    : null;
+  const sent = int(body.sent, "time");
+  if (body.observed == null) return { sent, observed: null, problem };
+  const c = body.coverage || {};
+  return {
+    sent,
+    problem,
+    observed: int(body.observed, "time"),
+    coverage: {
+      fresh: int(c.fresh, "coverage"),
+      total: int(c.total, "coverage"),
+      errors: int(c.errors, "coverage"),
+      pending: int(c.pending, "coverage"),
+      backfill: int(c.backfill ?? 0, "coverage"),
+    },
+    runners:
+      body.runners == null
+        ? null
+        : list(body.runners, 1000, "runners").map((r) => ({
+            name: text(r.name, 200, "runner"),
+            repo: r.repo ? repo(r.repo) : "",
+            labels: labels(r.labels),
+            state:
+              r.status === "online" ? (r.busy ? "busy" : "idle") : "offline",
+            ephemeral: !!r.ephemeral,
+            host: maybe(r.host, "runner number"),
+          })),
+    jobs: list(body.jobs, 1000, "jobs").map((j) => ({
+      id: int(j.id, "job"),
+      repo: repo(j.repo),
+      name: text(j.name, 300, "job name"),
+      run: int(j.run, "run"),
+      labels: labels(j.labels),
+      runner: text(j.runner || "", 200, "runner"),
+      status: text(j.status, 30, "status"),
+      result: j.result == null ? null : text(j.result, 30, "result"),
+      created: int(j.created, "created"),
+      start: maybe(j.start, "start"),
+      end: maybe(j.end, "end"),
+      step: text(j.step || "", 300, "step"),
+      seen: int(j.seen, "seen"),
+      host: maybe(j.host, "runner number"),
+    })),
+    gone: list(body.gone || [], 1000, "gone").map((id) => int(id, "gone")),
+  };
+}
+
+export function record(db, collector, body, now) {
+  const ws = collector.workspace,
+    source = collector.source;
+  // Use the server's clock. A household machine with a wrong clock still lands in the right place.
+  const drift = now - body.sent,
+    shift = Math.abs(drift) > 5000 ? drift : 0,
+    skewed = Math.abs(drift) > 120000;
+  return db.tx(() => {
+    const problem =
+      body.problem ||
+      (skewed
+        ? {
+            code: "clock",
+            message: "This machine’s clock is off. Relay is correcting for it.",
+          }
+        : null);
+    if (body.observed == null) {
+      db.run(
+        "UPDATE collectors SET contact = ?, problem = ? WHERE id = ?",
+        now,
+        problem && JSON.stringify(problem),
+        collector.id,
+      );
+      return { recheck: [] };
+    }
+    const at = Math.min(now, body.observed + shift);
+    if (collector.observed && at <= collector.observed)
+      throw new Refused(
+        409,
+        "replayed",
+        "An equal or newer observation is already stored",
+      );
+    const first = !collector.observed;
+    for (const j of body.jobs)
+      db.run(
+        `INSERT INTO jobs (workspace, id, source, repo, name, run, labels, runner, status, result, created, start, "end", step, seen, host)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT (workspace, id) DO UPDATE SET runner = excluded.runner, status = excluded.status, result = excluded.result,
+           start = excluded.start, "end" = excluded."end", step = excluded.step, seen = excluded.seen, labels = excluded.labels, host = excluded.host
+         WHERE jobs."end" IS NULL OR excluded."end" IS NOT NULL`,
+        ws,
+        j.id,
+        source,
+        j.repo,
+        j.name,
+        j.run,
+        JSON.stringify(j.labels),
+        j.runner,
+        j.status,
+        j.result,
+        j.created,
+        j.start,
+        j.end,
+        j.step,
+        Math.min(now, j.seen + shift),
+        j.host,
+      );
+    for (const id of body.gone)
+      db.run(
+        `DELETE FROM jobs WHERE workspace = ? AND source = ? AND id = ? AND "end" IS NULL`,
+        ws,
+        source,
+        id,
+      );
+    if (body.runners) inventory(db, ws, source, body.runners, at, first);
+    const { fresh, total, errors, pending } = body.coverage;
+    const complete = body.runners && !errors && !pending && fresh > 0;
+    const queued = db.get(
+      `SELECT count(*) n FROM jobs WHERE workspace = ? AND source = ? AND status = 'queued' AND runner = '' AND "end" IS NULL AND seen >= ?`,
+      ws,
+      source,
+      at - FRESH,
+    ).n;
+    if (body.runners)
+      db.run(
+        "INSERT OR REPLACE INTO samples (workspace, source, at, queued, busy, total) VALUES (?,?,?,?,?,?)",
+        ws,
+        source,
+        at,
+        complete ? queued : null,
+        body.runners.filter((r) => r.state === "busy").length,
+        body.runners.length,
+      );
+    db.run(
+      "UPDATE collectors SET contact = ?, observed = ?, problem = ?, coverage = ? WHERE id = ?",
+      now,
+      at,
+      problem && JSON.stringify(problem),
+      JSON.stringify({
+        fresh,
+        total,
+        errors,
+        pending,
+        backfill: body.coverage.backfill,
+        runners: !!body.runners,
+      }),
+      collector.id,
+    );
+    // Ask again about jobs we still think are active but were not mentioned, so an outage cannot leave ghosts.
+    const recheck = db
+      .all(
+        `SELECT repo, run, json_group_array(id) ids FROM jobs WHERE workspace = ? AND source = ? AND "end" IS NULL AND status <> 'completed' AND seen < ?
+         GROUP BY repo, run LIMIT 50`,
+        ws,
+        source,
+        at - 60000,
+      )
+      .map((x) => ({ repo: x.repo, run: x.run, ids: JSON.parse(x.ids) }));
+    return { recheck };
+  });
+}
+
+function inventory(db, ws, source, runners, at, first) {
+  const known = new Map(
+    db
+      .all(
+        "SELECT * FROM runners WHERE workspace = ? AND source = ?",
+        ws,
+        source,
+      )
+      .map((r) => [r.repo + "\n" + r.name, r]),
+  );
+  const change = (kind, title, subject) =>
+    db.run(
+      "INSERT INTO changes (id, workspace, at, kind, title, subject) VALUES (?,?,?,?,?,?)",
+      randomUUID(),
+      ws,
+      at,
+      kind,
+      title,
+      JSON.stringify(subject),
+    );
+  const span = (r, state) =>
+    db.run(
+      `INSERT INTO spans (workspace, source, repo, name, state, "from", "to") VALUES (?,?,?,?,?,?,?)`,
+      ws,
+      source,
+      r.repo,
+      r.name,
+      state,
+      at,
+      at,
+    );
+  for (const r of runners) {
+    const key = r.repo + "\n" + r.name,
+      old = known.get(key),
+      labels = JSON.stringify(r.labels);
+    known.delete(key);
+    const subject = { runner: r.name, labels: r.labels, repo: r.repo, source };
+    if (!old || old.gone) {
+      db.run(
+        `INSERT INTO runners (workspace, source, repo, name, labels, state, since, first, seen, host) VALUES (?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT DO UPDATE SET labels = excluded.labels, state = excluded.state, since = excluded.since, seen = excluded.seen, host = excluded.host, gone = NULL`,
+        ws,
+        source,
+        r.repo,
+        r.name,
+        labels,
+        r.state,
+        at,
+        at,
+        at,
+        r.host,
+      );
+      span(r, r.state);
+      if (!first && !r.ephemeral) change("joined", r.name + " joined", subject);
+      continue;
+    }
+    const steady = old.state === r.state && at - old.seen <= GAP;
+    // A gap in collection is not evidence either way, so it never counts as uptime or downtime.
+    if (at - old.seen <= GAP)
+      db.run(
+        `UPDATE spans SET "to" = ? WHERE rowid = (SELECT max(rowid) FROM spans WHERE workspace = ? AND source = ? AND repo = ? AND name = ?)`,
+        at,
+        ws,
+        source,
+        r.repo,
+        r.name,
+      );
+    if (!steady) span(r, r.state);
+    db.run(
+      "UPDATE runners SET labels = ?, state = ?, since = ?, seen = ?, host = ? WHERE workspace = ? AND source = ? AND repo = ? AND name = ?",
+      labels,
+      r.state,
+      old.state === r.state ? old.since : at,
+      at,
+      r.host,
+      ws,
+      source,
+      r.repo,
+      r.name,
+    );
+    const before = JSON.parse(old.labels);
+    const added = r.labels.filter((l) => !before.includes(l)),
+      removed = before.filter((l) => !r.labels.includes(l));
+    if (added.length || removed.length)
+      change(
+        "labels",
+        r.name +
+          (added.length ? " gained " + added.join(", ") : "") +
+          (added.length && removed.length ? " and" : "") +
+          (removed.length ? " lost " + removed.join(", ") : ""),
+        { ...subject, labels: [...new Set([...r.labels, ...removed])] },
+      );
+  }
+  for (const r of known.values()) {
+    if (r.gone) continue;
+    db.run(
+      "UPDATE runners SET gone = ? WHERE workspace = ? AND source = ? AND repo = ? AND name = ?",
+      at,
+      ws,
+      source,
+      r.repo,
+      r.name,
+    );
+    if (r.seen - r.first > 3600000)
+      change("left", r.name + " was removed from GitHub", {
+        runner: r.name,
+        labels: JSON.parse(r.labels),
+        repo: r.repo,
+        source,
+      });
+  }
+}
+
+export const job = (x) => ({
+  ...x,
+  workspace: undefined,
+  labels: JSON.parse(x.labels),
+});
+export const percentile = (values, p) =>
+  values.length
+    ? values.sort((a, b) => a - b)[
+        Math.max(0, Math.ceil(values.length * p) - 1)
+      ]
+    : null;
+
+// Same shape as the private snapshot, so both modes share one live view.
+export function snapshot(db, ws, now) {
+  const collectors = db.all(
+    "SELECT * FROM collectors WHERE workspace = ? AND revoked IS NULL AND observed IS NOT NULL",
+    ws,
+  );
+  if (!collectors.length) return { at: null };
+  const observed = Math.max(...collectors.map((c) => c.observed)),
+    current = new Map(
+      collectors
+        .filter((c) => c.observed >= observed - FRESH)
+        .map((c) => [c.source, c]),
+    ),
+    coverage = collectors.map((c) => JSON.parse(c.coverage)),
+    sum = (k) => coverage.reduce((n, c) => n + c[k], 0);
+  const active = db
+    .all(
+      `SELECT * FROM jobs WHERE workspace = ? AND "end" IS NULL AND status <> 'completed'`,
+      ws,
+    )
+    .map(job);
+  const seen = active.filter(
+      (j) =>
+        current.has(j.source) &&
+        j.seen >= current.get(j.source).observed - FRESH,
+    ),
+    queued = seen
+      .filter((j) => j.status === "queued" && !j.runner)
+      .sort((a, b) => a.created - b.created),
+    running = seen.filter((j) => j.status === "in_progress" && j.start);
+  for (const j of running) {
+    const past = db
+      .all(
+        `SELECT "end" - start AS ms FROM jobs WHERE workspace = ? AND repo = ? AND name = ? AND start IS NOT NULL AND "end" > ?`,
+        ws,
+        j.repo,
+        j.name,
+        now - 30 * DAY,
+      )
+      .map((x) => x.ms);
+    j.p95 = past.length >= 20 ? percentile(past, 0.95) : null;
+  }
+  const rows = db
+    .all("SELECT * FROM runners WHERE workspace = ?", ws)
+    .map((r) => ({
+      name: r.name,
+      repo: r.repo,
+      source: r.source,
+      model: r.model,
+      labels: JSON.parse(r.labels),
+      status: !current.has(r.source)
+        ? "unknown"
+        : r.state === "offline"
+          ? "offline"
+          : "online",
+      busy: r.state === "busy",
+      since: r.since,
+      first: r.first,
+      gone: r.gone,
+      host: r.host,
+    }))
+    // 2 before 10, and the same order every time.
+    .sort(
+      (a, b) =>
+        a.name.localeCompare(b.name, "en", { numeric: true }) ||
+        (a.repo + a.source).localeCompare(b.repo + b.source),
+    );
+  const live = new Set(collectors.map((c) => c.source)),
+    runners = rows.filter((r) => !r.gone && live.has(r.source));
+  const n = (text, ...args) => db.get(text, ws, ...args).n,
+    from = observed - 600000;
+  const totals = {};
+  for (const s of db.all(
+    `SELECT source, repo, name, state, sum("to" - max("from", ?)) ms FROM spans WHERE workspace = ? AND "to" > ? AND state <> 'offline' GROUP BY source, repo, name, state`,
+    observed - DAY,
+    ws,
+    observed - DAY,
+  )) {
+    const t = (totals[runnerKey(s)] ??= [0, 0]);
+    if (s.state === "busy") t[0] += s.ms;
+    t[1] += s.ms;
+  }
+  const recent = db
+    .all(
+      `SELECT * FROM jobs WHERE workspace = ? AND "end" IS NOT NULL ORDER BY "end" DESC LIMIT 60`,
+      ws,
+    )
+    .map(job);
+  const samples = db.all(
+    "SELECT at, queued, busy, total, source FROM samples WHERE workspace = ? AND at > ? ORDER BY at",
+    ws,
+    observed - 3600000,
+  );
+  return {
+    observed,
+    runners,
+    queued,
+    running,
+    recent,
+    gone: rows.filter((r) => r.gone && r.gone > now - 7 * DAY),
+    other: seen.length - queued.length - running.length,
+    incomplete:
+      seen.length < active.length ||
+      current.size < collectors.length ||
+      coverage.some((c) => c.errors || c.pending || !c.runners),
+    // Whether the runner list itself is current, which an unfinished job check does not change.
+    listed:
+      current.size === collectors.length && coverage.every((c) => c.runners),
+    sourceErrors: sum("errors"),
+    coverage: sum("fresh"),
+    total: sum("total"),
+    backfill: sum("backfill"),
+    silent: collectors
+      .filter((c) => !current.has(c.source))
+      .map((c) => c.source),
+    problems: collectors
+      .filter((c) => c.problem)
+      .map((c) => JSON.parse(c.problem)),
+    events: {
+      arrivals: n(
+        "SELECT count(*) n FROM jobs WHERE workspace = ? AND created > ? AND created <= ?",
+        from,
+        observed,
+      ),
+      starts: n(
+        "SELECT count(*) n FROM jobs WHERE workspace = ? AND start > ? AND start <= ?",
+        from,
+        observed,
+      ),
+      cancellations: n(
+        `SELECT count(*) n FROM jobs WHERE workspace = ? AND start IS NULL AND result = 'cancelled' AND "end" > ? AND "end" <= ?`,
+        from,
+        observed,
+      ),
+      finished: n(
+        `SELECT count(*) n FROM jobs WHERE workspace = ? AND start IS NOT NULL AND "end" > ? AND "end" <= ?`,
+        from,
+        observed,
+      ),
+    },
+    totals,
+    samples: merge(samples, live),
+  };
+}
+
+// Several GitHub accounts report at different moments. Carry each one's last value for up to three minutes.
+function merge(samples, live) {
+  const last = new Map(),
+    out = [];
+  for (const s of samples) {
+    if (!live.has(s.source)) continue;
+    last.set(s.source, s);
+    const now = [...last.values()].filter((x) => s.at - x.at <= FRESH);
+    if (now.length < live.size && live.size > 1) continue;
+    out.push([
+      s.at,
+      now.some((x) => x.queued == null)
+        ? null
+        : now.reduce((n, x) => n + x.queued, 0),
+      now.reduce((n, x) => n + x.busy, 0),
+      now.reduce((n, x) => n + x.total, 0),
+    ]);
+  }
+  return out;
+}

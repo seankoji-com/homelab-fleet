@@ -1,0 +1,1299 @@
+// Drives every household flow in a real browser: real server, real collector, synthetic GitHub.
+// Usage: npm run saas:ui -- OUTPUT_DIR [new|rack|house|trust]
+// Set RELAY_PLAYWRIGHT and RELAY_CHROMIUM if Playwright is installed somewhere else.
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { createRelay } from "../saas/server.mjs";
+import { parse, record } from "../saas/observations.mjs";
+import { fakeGitHub, linux, mac } from "./fake-github.mjs";
+import {
+  api,
+  browser as plain,
+  closeAll,
+  inbox,
+  keep,
+  machine,
+  password,
+  run,
+  scratch,
+  until,
+} from "./saas-kit.mjs";
+
+const out = resolve(process.argv[2] || ".saas/ui"),
+  parts = ["new", "rack", "house", "trust"],
+  part = process.argv[3];
+// Each part has its own server, clock and browser, so they run side by side.
+if (!part) {
+  const runs = parts.map((name) =>
+    run(["tests/saas-ui.mjs", out, name], process.env),
+  );
+  const codes = await Promise.all(runs.map((r) => r.done));
+  for (const [i, r] of runs.entries())
+    console.log("== " + parts[i] + "\n" + r.out);
+  process.exit(codes.every((c) => c === 0) ? 0 : 1);
+}
+assert.ok(parts.includes(part), "The parts are " + parts.join(", "));
+
+const { chromium } = await import(
+  process.env.RELAY_PLAYWRIGHT ||
+    "playwright-core"
+);
+const executablePath =
+  process.env.RELAY_CHROMIUM;
+mkdirSync(out, { recursive: true });
+const MIN = 60000,
+  DAY = 86400000,
+  gpu = [...linux, "gpu"];
+
+let ahead = -13 * DAY;
+const now = () => Date.now() + ahead;
+const { dir, clean } = scratch();
+// Account email stops here.
+const mail = [];
+const relay = createRelay({
+  mail: async (to, message) =>
+    mail.push({ to, text: message.replace(/=\n/g, "").replace(/=3D/g, "=") }),
+  path: dir + "/ui.sqlite",
+  signup: "open",
+  billing: "test",
+  allowPrivateWebhooks: true,
+  every: 0,
+  clock: now,
+});
+const base = await relay.listen();
+keep(relay.close);
+const box = await inbox();
+
+// An established household: two weeks of five-minute readings, sent through the same code as real uploads.
+const acorn = await plain(base).join("Acorn House");
+await acorn.post("/recovery", { tail: acorn.recovery.slice(-4) });
+const pairing = await api(base, "pair", {
+  code: await acorn.code("acorn"),
+  source: "acorn",
+  machine: "closet",
+});
+const tower = {
+    name: "attic-tower",
+    repo: "",
+    labels: linux,
+    status: "online",
+    busy: false,
+  },
+  closet = {
+    name: "closet-mini",
+    repo: "",
+    labels: gpu,
+    status: "online",
+    busy: false,
+  },
+  studio = {
+    name: "studio-macbook",
+    repo: "",
+    labels: mac,
+    status: "online",
+    busy: false,
+  };
+let id = 5000;
+const job = (repo, name, labels, x = {}) => ({
+  id: ++id,
+  repo: "acorn/" + repo,
+  name,
+  run: id * 7,
+  labels,
+  runner: "",
+  status: "queued",
+  result: null,
+  created: now(),
+  start: null,
+  end: null,
+  step: "",
+  seen: now(),
+  ...x,
+});
+const ended = (repo, name, labels, runner, wait, run, result = "success") => {
+  const end = now() - 1000;
+  return job(repo, name, labels, {
+    runner,
+    status: "completed",
+    result,
+    created: end - run - wait,
+    start: end - run,
+    end,
+  });
+};
+const cover = { fresh: 6, total: 6, errors: 0, pending: 0, backfill: 0 };
+const reading = (runners, jobs, coverage = cover) => ({
+  v: 1,
+  sent: now(),
+  observed: now(),
+  runners,
+  jobs: jobs.map((j) => ({ ...j, seen: now() })),
+  gone: [],
+  coverage,
+  problem: null,
+});
+const store = (body) => {
+  const c = relay.db.get(
+    "SELECT * FROM collectors WHERE revoked IS NULL AND source = 'acorn'",
+  );
+  record(relay.db, c, parse(body), now());
+};
+const send = async (...args) => {
+  const r = await api(base, "observe", reading(...args), pairing.token);
+  assert.equal(r.status, 200, JSON.stringify(r));
+  await relay.tick();
+};
+if (part === "house") {
+  // Older runs, read once by the collector's backfill, so the longer ranges have something to show.
+  store(
+    reading(
+      [tower, closet],
+      Array.from({ length: 280 }, (_, i) => {
+        const end = now() - DAY - i * 6 * 3600000,
+          wait = (4 + (i % 11) + (i > 150 ? 14 : 0)) * MIN;
+        return job("orchard", "Build container", linux, {
+          runner: "attic-tower",
+          status: "completed",
+          result: i % 17 ? "success" : "failure",
+          created: end - 10 * MIN - wait,
+          start: end - 10 * MIN,
+          end,
+        });
+      }),
+    ),
+  );
+  const steps = (13 * DAY) / (4.5 * MIN) - 30;
+  // One transaction, because thousands of separate disk commits would take most of the run.
+  relay.db.tx(() => {
+    for (let i = 0; i < steps; i++) {
+      ahead += 4.5 * MIN;
+      const day = (i * 4.5 * MIN) / DAY,
+        second = day > 6,
+        asleep = second && Math.floor(day) !== 8 && day % 1 < 0.25,
+        done = [];
+      if (i % 20 === 7)
+        done.push(
+          ended(
+            "orchard",
+            "Build container",
+            linux,
+            "attic-tower",
+            (second ? 6 : 3) * MIN + (i % 9) * 40000,
+            9 * MIN + (i % 5) * 30000,
+            i % 160 === 7 ? "failure" : "success",
+          ),
+        );
+      if (i % 45 === 11 && !asleep)
+        done.push(
+          ended(
+            "orchard",
+            "GPU tests",
+            gpu,
+            "closet-mini",
+            second ? (70 + (i % 7) * 25) * MIN : 9 * MIN,
+            22 * MIN,
+            i % 135 === 11 ? "failure" : "success",
+          ),
+        );
+      // Nobody has this label, so these run out of time or patience.
+      if (second && i % 640 === 9)
+        done.push(
+          job("bramble", "Train model", [...linux, "cuda"], {
+            status: "completed",
+            result: "cancelled",
+            created: now() - DAY,
+            end: now() - 1000,
+          }),
+        );
+      if (i % 70 === 3)
+        done.push(
+          ended(
+            "bramble",
+            "Release iOS",
+            mac,
+            "studio-macbook",
+            40000,
+            14 * MIN,
+          ),
+        );
+      const fleet = [
+        { ...tower, busy: i % 3 !== 0 },
+        { ...closet, status: asleep ? "offline" : "online" },
+      ];
+      if (day > 4) fleet.push(studio);
+      store(reading(fleet, done));
+    }
+  });
+}
+
+const errors = [];
+const b = await chromium.launch({ executablePath });
+keep(() => b.close());
+const report = [];
+const note = (...a) => (report.push(a.join(" ")), console.log(...a));
+
+async function visit(width) {
+  const context = await b.newContext({
+    viewport: { width, height: width === 390 ? 844 : 900 },
+    reducedMotion: "reduce",
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const p = await context.newPage();
+  p.setDefaultTimeout(20000);
+  p.on("pageerror", (e) => errors.push(width + " " + e.message));
+  p.on(
+    "console",
+    (m) =>
+      m.type() === "error" &&
+      !/40[0-9]|status of/.test(m.text()) &&
+      errors.push(width + " " + m.text()),
+  );
+  await p.route("**/*", (r) =>
+    r.request().url().startsWith(base) ? r.continue() : r.abort(),
+  );
+  p.shot = async (name, full = true) => {
+    await p.waitForTimeout(150);
+    for (const w of width === 390 ? [320, 390] : [width]) {
+      await p.setViewportSize({ width: w, height: width === 390 ? 844 : 900 });
+      const over = await p.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth,
+      );
+      assert.ok(over <= 0, `${name} overflows by ${over}px at ${w}`);
+    }
+    await p.waitForTimeout(60);
+    await p.screenshot({ path: `${out}/${width}-${name}.png`, fullPage: full });
+    const small = await p.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          "button, nav a, a.button, a.quiet, summary, input:not([type=hidden], [type=radio])",
+        ),
+      ]
+        .filter((e) => e.offsetParent && e.getBoundingClientRect().height < 24)
+        .map((e) => e.textContent.trim().slice(0, 30)),
+    );
+    assert.deepEqual(small, [], name + " has targets under 24px");
+  };
+  p.key = () =>
+    p.evaluate(
+      () =>
+        document.activeElement.dataset.key ||
+        document.activeElement.id ||
+        document.activeElement.textContent.trim().slice(0, 40),
+    );
+  return p;
+}
+const widths = [1440, 390];
+
+// A new household, from the front door to its first reading, with the real collector.
+const now2 = Date.now;
+ahead = 0;
+if (part === "new") {
+  let turn = 0;
+  for (const width of widths) {
+    const p = await visit(width),
+      owner = "garage" + ++turn,
+      hub = await fakeGitHub({ owner, token: "synthetic-token" });
+    keep(hub.close);
+    const at = now2();
+    hub.runner("garage-pc", linux, "busy");
+    hub.runner("shelf-pi", ["self-hosted", "Linux", "ARM64"]);
+    hub.job("kiln", "Build", linux, {
+      created: at - 9 * MIN,
+      start: at - 8 * MIN,
+      runner: "garage-pc",
+      step: "Compile",
+    });
+    hub.job("kiln", "Package", linux, { created: at - 6 * MIN });
+    hub.job("kiln", "Lint", linux, {
+      created: at - 60 * MIN,
+      start: at - 59 * MIN,
+      end: at - 55 * MIN,
+      runner: "garage-pc",
+    });
+    await p.goto(base);
+    await p.waitForFunction(() => typeof drawMachine === "function");
+    await p.shot("01-landing");
+    await p.getByRole("link", { name: "Start 14-day trial" }).click();
+    await p.getByLabel("Household name").fill("Garage Lab");
+    await p.getByLabel("Email").fill(owner + "@example.test");
+    await p.getByLabel("Password").fill(password);
+    await p.shot("02-sign-up");
+    await p.keyboard.press("Enter");
+    await p.getByRole("heading", { name: "Save your recovery code" }).waitFor();
+    await p.shot("03-recovery-code");
+    const code = await p.locator(".command code").textContent(),
+      waiting = p.waitForEvent("download");
+    await p.getByRole("link", { name: "Download as a text file" }).click();
+    const file = await waiting;
+    assert.equal(file.suggestedFilename(), "relay-recovery-code.txt");
+    assert.ok(readFileSync(await file.path(), "utf8").includes(code));
+    const tail = p.getByLabel("Last 4 characters of the code"),
+      confirm = p.getByRole("button", { name: "Confirm and continue" });
+    await tail.fill("0000");
+    await confirm.click();
+    await p.getByRole("alert").waitFor();
+    await p.shot("03-recovery-mismatch");
+    await tail.fill(code.slice(-4));
+    await confirm.click();
+    await p.getByText("Recovery code confirmed.").waitFor();
+    await p.getByLabel("GitHub account or organisation").fill(owner);
+    await p.getByRole("button", { name: "Create pairing code" }).click();
+    await p.shot("04-connect");
+    const command = await p.locator(".command code").first().textContent();
+    const m = machine(dir, owner, hub.token),
+      paired = m.pair(base, hub, /--code (\S+)/.exec(command)[1]);
+    assert.equal(await paired.done, 0, paired.out);
+    await p.getByText("Paired. Waiting for the first reading").waitFor();
+    const once = m.command("run", "--once");
+    assert.equal(await once.done, 0, once.out);
+    await p.getByRole("link", { name: "Open your queue" }).waitFor();
+    await p.shot("05-connected");
+    await p.getByRole("link", { name: "Open your queue" }).click();
+    await p.locator("#queue .row").first().waitFor();
+    note(
+      width,
+      "NEW HOUSEHOLD:",
+      (await p.locator("#summary h1").innerText()).replace(/\s+/g, " "),
+    );
+    await p.shot("06-first-queue");
+
+    // Add a recovery address, prove it, sign out, and get back in without the code.
+    await p.goto(base + "/settings");
+    await p.getByText("Add a recovery email").click();
+    const adding = p.locator('form[action="/mailbox"]');
+    await adding
+      .getByLabel("Recovery email")
+      .fill(owner + "-keys@example.test");
+    await adding.getByLabel("Current password").fill(password);
+    await adding.getByRole("button", { name: "Send a code" }).click();
+    const sent = p.getByLabel("Code sent to " + owner + "-keys@example.test");
+    await sent.waitFor();
+    await p.shot("08-recovery-email");
+    const written = async (pattern) =>
+      pattern.exec(
+        await until(() => mail.findLast((m) => pattern.test(m.text))?.text),
+      )[1];
+    await sent.fill(await written(/^([0-9A-Z]{4}-[0-9A-Z]{4})$/m));
+    await p.keyboard.press("Enter");
+    await p.getByText("You can now recover this account by email.").waitFor();
+    await p.getByRole("button", { name: "Sign out" }).click();
+    await p.goto(base + "/signin");
+    await p.getByRole("link", { name: "Forgot your password?" }).click();
+    await p.shot("08-recover");
+    await p.getByLabel("Email you sign in with").fill(owner + "@example.test");
+    await p.keyboard.press("Enter");
+    await p
+      .getByRole("heading", { name: "Check your recovery email" })
+      .waitFor();
+    await p.shot("08-link-sent");
+    const link = await written(/(\/reset\?token=\S+)/);
+    await p.goto(base + link);
+    await p.getByLabel("New password").fill("a new long password");
+    await p.shot("08-new-password");
+    await p.keyboard.press("Enter");
+    await p.getByRole("heading", { name: "Save your recovery code" }).waitFor();
+    await p.goto(base + link);
+    await p
+      .getByRole("heading", { name: "That link no longer works" })
+      .waitFor();
+    await p.context().close();
+  }
+}
+
+if (part === "rack") {
+  ahead = 0;
+  // A full rack: ten runners, 24 waiting, seven running, and one machine registered to three repositories.
+  const rackUser = await plain(base).join("Full Rack With A Rather Long Name");
+  await rackUser.post("/recovery", { tail: rackUser.recovery.slice(-4) });
+  const rackToken = (
+    await api(base, "pair", {
+      code: await rackUser.code("rack"),
+      source: "rack",
+      machine: "rack-host",
+    })
+  ).token;
+  const rackFleet = [
+    ...Array.from({ length: 7 }, (_, i) => ({
+      name:
+        ["garage-workstation-threadripper-linux-", "shelf-mini-"][i % 2] +
+        (i + 1),
+      repo: "",
+      labels: linux,
+      status: i === 5 ? "offline" : "online",
+      busy: i !== 5,
+    })),
+    ...["app", "site", "blog"].map((repo) => ({
+      name: "studio-macbook",
+      repo: "rack/" + repo,
+      labels: mac,
+      status: repo === "blog" ? "offline" : "online",
+      busy: repo === "app",
+    })),
+  ];
+  const rackJobs = (at) => [
+    ...Array.from({ length: 24 }, (_, i) => ({
+      ...job("x", "", i % 6 === 5 ? [...linux, "gpu-" + i] : linux, {
+        created: at - (90 - i * 3) * MIN,
+      }),
+      repo: "rack/a-monorepo-with-a-long-name-" + (i % 5),
+      name: `build / integration-tests (ubuntu, node 24, shard ${i + 1} of 24)`,
+    })),
+    ...rackFleet
+      .filter((r) => r.busy)
+      .map((r, i) => ({
+        ...job("x", "Long build " + (i + 1), r.labels, {
+          created: at - 40 * MIN,
+          start: at - 35 * MIN,
+          runner: r.name,
+          status: "in_progress",
+          step: "Compile",
+        }),
+        repo: r.repo || "rack/a-monorepo-with-a-long-name-1",
+      })),
+    ...Array.from({ length: 20 }, (_, i) => ({
+      ...job("x", "Lint " + (i + 1), linux, {
+        created: at - (120 + i) * MIN,
+        start: at - (118 + i) * MIN,
+        end: at - (115 + i) * MIN,
+        runner: rackFleet[i % 5].name,
+        status: "completed",
+        result: i % 7 ? "success" : "failure",
+      }),
+      repo: "rack/a-monorepo-with-a-long-name-2",
+    })),
+  ];
+  const rackSend = async (runners, jobs) => {
+    const r = await api(base, "observe", reading(runners, jobs), rackToken);
+    assert.equal(r.status, 200, JSON.stringify(r));
+  };
+  await rackSend(rackFleet, rackJobs(now()));
+  const rackPages = [];
+  for (const width of widths) {
+    const p = await visit(width);
+    rackPages.push([width, p]);
+    await p.goto(base + "/signin");
+    await p.getByLabel("Email").fill(rackUser.email);
+    await p.getByLabel("Password").fill(password);
+    await p.keyboard.press("Enter");
+    await p.locator("#queue .row").first().waitFor();
+    await p.shot("40-rack-first-view", false);
+    await p.shot("40-rack");
+    note(
+      width,
+      "FULL RACK: page",
+      await p.evaluate(() => document.documentElement.scrollHeight),
+      "px, first runner at",
+      await p
+        .locator(".machine")
+        .first()
+        .evaluate((e) => Math.round(e.getBoundingClientRect().top + scrollY)),
+      "px,",
+      (await p.locator("#actions h2").allInnerTexts()).join(" | "),
+    );
+    assert.match(
+      await p.locator("#actions .act").first().innerText(),
+      /20 jobs, oldest/,
+      "the backlog comes before single jobs",
+    );
+    assert.ok(
+      (await p
+        .locator(".machine .pair em")
+        .evaluateAll((all) =>
+          Math.max(...all.map((e) => e.getBoundingClientRect().height)),
+        )) < 24,
+      "a status never wraps",
+    );
+    assert.equal(await p.locator("#queue .row").count(), 8);
+    const all = p.getByRole("button", { name: "Show all 24 waiting jobs" });
+    await all.focus();
+    await p.keyboard.press("Enter");
+    assert.equal(await p.locator("#queue .row").count(), 24);
+    assert.equal(await p.key(), "more-queue");
+    await p.keyboard.press("Enter");
+    assert.equal(await p.locator("#queue .row").count(), 8);
+    await p.locator("#filter").fill("shard 2");
+    assert.equal(await p.locator("#queue .row").count(), 6);
+    assert.match(await p.locator("#waiting").innerText(), /6 of 24/);
+    await p.locator("#filter").fill("");
+    if (width === 390) {
+      await p.getByRole("button", { name: "Runners 10" }).click();
+      const y = (await p.locator("#runners").boundingBox()).y;
+      assert.ok(y >= 0 && y < 300, "one tap reaches the runners");
+      assert.equal(await p.key(), "runners");
+      await p.shot("41-rack-runners", false);
+    }
+    // Only the registration that runs the job says so.
+    const macs = p.locator(".machine", { hasText: "studio-macbook" });
+    assert.deepEqual(
+      (await macs.allInnerTexts()).map((x) =>
+        /(Busy|Idle|Offline)[^]*(rack\/\w+)/.exec(x).slice(1).join(" "),
+      ),
+      ["Busy rack/app", "Offline rack/blog", "Idle rack/site"],
+    );
+    await p.locator("#queue .row").nth(7).click();
+    assert.match(
+      await p.locator("#detail").innerText(),
+      /in line by age, of 20 waiting[^]*can’t say when this one starts/,
+    );
+    await p.shot("42-rack-job");
+    await p.keyboard.press("Escape");
+  }
+  // The focused job finishes. Focus stays in the queue instead of falling back to the top of the page.
+  {
+    const [, p] = rackPages[0];
+    await p.locator("#queue .row").first().focus();
+    ahead += MIN;
+    await rackSend(rackFleet, []);
+    relay.db.run(
+      "DELETE FROM jobs WHERE repo LIKE 'rack/%' AND \"end\" IS NULL",
+    );
+    await p.evaluate(() => refresh());
+    await p.waitForFunction(() => data.queued.length === 0);
+    assert.equal(await p.key(), "waiting");
+  }
+  // Nothing is waiting in any of these, and none of them is all well.
+  for (const [name, runners, said] of [
+    [
+      "43-one-gap",
+      [
+        { ...tower, name: "shelf-1" },
+        { ...closet, status: "offline" },
+      ],
+      /Nothing waiting\. closet-mini is offline\./,
+    ],
+    [
+      "44-none-online",
+      rackFleet.map((r) => ({ ...r, status: "offline", busy: false })),
+      /No runner is online\./,
+    ],
+    ["45-none-registered", [], /No runners are registered\./],
+  ]) {
+    ahead += MIN;
+    await rackSend(runners, []);
+    for (const [width, p] of rackPages) {
+      await p.goto(base + "/");
+      await p.waitForFunction(() => data?.observed);
+      const text = (await p.locator("#summary").innerText()).replace(
+        /\s+/g,
+        " ",
+      );
+      assert.match(text, said);
+      assert.doesNotMatch(text, /Keeping up/);
+      await p.shot(name, false);
+      note(width, name + ":", text);
+    }
+  }
+  for (const [, p] of rackPages) await p.context().close();
+
+  // Four machines go down together, one comes back with a queue behind it, and quiet hours hold the rest.
+  const shed = await plain(base).join("Garden Shed"),
+    shedNames = ["amd-box", "garage-nuc", "nvidia-box", "shelf-pi"];
+  await shed.post("/recovery", { tail: shed.recovery.slice(-4) });
+  await shed.post("/channels", { kind: "json", url: box.url + "/shed" });
+  const shedToken = (
+      await api(base, "pair", {
+        code: await shed.code("shed"),
+        source: "shed",
+        machine: "shed-host",
+      })
+    ).token,
+    shedFleet = (on, busy = "") =>
+      shedNames.map((name) => ({
+        name,
+        repo: "",
+        labels: [...linux, name],
+        status: on.includes(name) ? "online" : "offline",
+        busy: busy === name,
+      })),
+    shedSend = async (minutes, runners, jobs) => {
+      for (let i = 0; i < minutes; i++) {
+        ahead += MIN;
+        const r = await api(base, "observe", reading(runners, jobs), shedToken);
+        assert.equal(r.status, 200, JSON.stringify(r));
+        await relay.tick();
+      }
+    },
+    shedSaid = () =>
+      box.got
+        .filter((x) => x.path === "/shed" && x.json().incident)
+        .map((x) => x.json().event + ": " + x.json().title);
+  await shedSend(3, shedFleet(shedNames), []);
+  const stuck = [...shedNames, "amd-box", "amd-box"].map((name, i) => ({
+    ...job("x", "Build " + (i + 1), [...linux, name]),
+    repo: "shed/garden",
+  }));
+  await shedSend(6, shedFleet([]), stuck);
+  await until(() => shedSaid().length === 1);
+  assert.deepEqual(shedSaid(), [
+    "opened: amd-box, garage-nuc, nvidia-box and shelf-pi are offline",
+  ]);
+  const shedPages = [];
+  for (const width of widths) {
+    const p = await visit(width);
+    shedPages.push([width, p]);
+    await p.goto(base + "/signin");
+    await p.getByLabel("Email").fill(shed.email);
+    await p.getByLabel("Password").fill(password);
+    await p.keyboard.press("Enter");
+    await p.locator("#summary h1").waitFor();
+    await p.shot("50-together-queue", false);
+    await p.goto(base + "/alerts");
+    assert.equal(await p.locator(".bundle a.incident").count(), 4);
+    await p.shot("50-together-alerts");
+    // Each cause is one Enter away, and links to the others.
+    await p.locator("a.incident", { hasText: "nvidia-box" }).focus();
+    await p.keyboard.press("Enter");
+    await p
+      .getByRole("heading", { name: "Came up at the same time" })
+      .waitFor();
+    assert.equal(await p.locator("a.incident").count(), 3);
+    assert.match(
+      await p.locator(".timeline").innerText(),
+      /in one message with 3 other alerts/,
+    );
+    await p.shot("51-one-of-four");
+  }
+  Object.assign(stuck[0], {
+    status: "in_progress",
+    runner: "amd-box",
+    start: now(),
+  });
+  await shedSend(13, shedFleet(["amd-box"], "amd-box"), stuck);
+  await until(() => shedSaid().length === 2);
+  note("OUTAGE AND RETURN:", shedSaid().join(" | "));
+  assert.match(shedSaid()[1], /^eased: amd-box is back and working\. 2 jobs/);
+  for (const [width, p] of shedPages) {
+    await p.goto(base + "/alerts");
+    const text = (await p.locator("main").innerText()).replace(/\s+/g, " ");
+    assert.match(text, /3 problems open\. They need you\./);
+    assert.match(text, /Still watching .* amd-box is back and working/);
+    note(width, "BACKLOG:", text.slice(0, 700));
+    await p.shot("52-back-with-a-queue");
+    await p.locator("a.incident", { hasText: "back and working" }).click();
+    await p.getByText("Nothing else looks broken.").waitFor();
+    await p.shot("53-in-line");
+    await p.goto(base + "/settings");
+    await p.getByRole("link", { name: "Quiet hours", exact: true }).click();
+    const y = (await p.locator("#quiet").boundingBox()).y;
+    assert.ok(y > -20 && y < 200, "one tap reaches quiet hours");
+    await p.context().close();
+  }
+}
+
+if (part === "trust") {
+  // One runner sits idle and takes nothing, a line stops behind a machine that came back, and the collector goes dark.
+  ahead = 0;
+  const loft = await plain(base).join("Loft Lab");
+  await loft.post("/recovery", { tail: loft.recovery.slice(-4) });
+  await loft.post("/channels", { kind: "json", url: box.url + "/loft" });
+  await loft.post("/channels", { kind: "ntfy", url: box.url + "/loft-phone" });
+  const tokens = {};
+  for (const source of ["loft", "club"])
+    tokens[source] = (
+      await api(base, "pair", {
+        code: await loft.code(source),
+        source,
+        machine: "loft-pi",
+      })
+    ).token;
+  const loftSend = async (minutes, runners, jobs) => {
+      for (let i = 0; i < minutes; i++) {
+        ahead += MIN;
+        for (const [source, list, queue] of [
+          ["loft", runners, jobs],
+          ["club", [{ ...tower, name: "club-mini" }], []],
+        ]) {
+          const r = await api(
+            base,
+            "observe",
+            reading(list, queue),
+            tokens[source],
+          );
+          assert.equal(r.status, 200, JSON.stringify(r));
+        }
+        await relay.tick();
+      }
+    },
+    said = () =>
+      box.got
+        .filter((x) => x.path === "/loft" && x.json().incident)
+        .map((x) => x.json().event + ": " + x.json().title),
+    fleet = (gpuState, busy = true) => [
+      { ...tower, name: "attic-mini" },
+      { ...tower, name: "bench-tower", busy },
+      { ...tower, name: "desk-tower", busy },
+      { ...closet, status: gpuState, busy: gpuState === "online" },
+    ],
+    loftJob = (name, labels, repo = "site") => ({
+      ...job("x", name, labels),
+      repo: "loft/" + repo,
+    }),
+    loftPages = [];
+  await loftSend(6, fleet("online", true), []);
+  for (const width of widths) {
+    const p = await visit(width);
+    loftPages.push([width, p]);
+    await p.goto(base + "/signin");
+    await p.getByLabel("Email").fill(loft.email);
+    await p.getByLabel("Password").fill(password);
+    await p.keyboard.press("Enter");
+    await p.locator("#summary h1").waitFor();
+  }
+  const words = async (p, where = "main") =>
+    (await p.locator(where).innerText()).replace(/\s+/g, " ");
+
+  const line = ["Build", "Lint", "Docs", "Package"].map((n, i) =>
+    loftJob(n, linux, ["site", "shop"][i % 2]),
+  );
+  await loftSend(18, fleet("online"), line);
+  assert.deepEqual(said(), [
+    "opened: attic-mini is idle but has not taken this job",
+    "opened: 4 jobs waiting over 15 minutes",
+  ]);
+  for (const [width, p] of loftPages) {
+    await p.goto(base + "/");
+    await p.waitForFunction(() => data?.queued.length === 4);
+    const text = await words(p, "body");
+    assert.match(text, /4 waiting, .* Not keeping up\./);
+    assert.match(text, /attic-mini is idle but has not taken this job/);
+    assert.match(
+      text,
+      /3 matching runners are busy, and attic-mini is not taking jobs/,
+    );
+    assert.doesNotMatch(text, /add another runner/);
+    assert.match(text, /attic-mini Idle.* Has not taken 4 jobs/);
+    note(width, "PASSED OVER:", text.slice(0, 900));
+    await p.shot("60-passed-over-first-view", false);
+    await p.shot("60-passed-over");
+    await p.goto(base + "/alerts");
+    await p.shot("61-two-causes");
+    await p.locator("a.incident", { hasText: "Held back" }).focus();
+    await p.keyboard.press("Enter");
+    await p.getByRole("heading", { name: "What you hear, and when" }).waitFor();
+    assert.equal(await p.locator(".outlook li").count(), 1, "said once");
+    assert.match(
+      await words(p, ".outlook"),
+      /Signed webhook and ntfy topic You have been told\. .* there is a reminder at /,
+    );
+    await p.shot("62-what-you-hear");
+  }
+
+  // The pool drains, and a line behind the GPU machine stops an hour after it came back.
+  line.forEach((j, i) =>
+    Object.assign(j, {
+      status: "completed",
+      result: "success",
+      runner: i ? "bench-tower" : "attic-mini",
+      start: now(),
+      end: now() + MIN,
+    }),
+  );
+  const training = [1, 2, 3].map((n) => loftJob("Train " + n, gpu, "models"));
+  await loftSend(5, fleet("offline", false), [...line, ...training]);
+  await loftSend(4, fleet("online", false), training);
+  for (const [, p] of loftPages) {
+    await p.goto(base + "/alerts");
+    await p.locator("a.incident", { hasText: "back and working" }).click();
+    assert.match(
+      await words(p, ".outlook"),
+      /If none of them starts, Relay tells you just after/,
+    );
+    await p.shot("63-back-with-a-promise");
+  }
+  await loftSend(60, fleet("online", false), training);
+  assert.match(
+    said().at(-1),
+    /^changed: closet-mini is back, but 3 jobs have been stuck in line for over an hour$/,
+  );
+  for (const [width, p] of loftPages) {
+    await p.goto(base + "/alerts");
+    note(width, "STOPPED LINE:", (await words(p)).slice(0, 500));
+    await p.shot("64-stopped-line-alerts");
+    await p.locator("a.incident", { hasText: "stuck in line" }).click();
+    await p.shot("65-stopped-line");
+  }
+
+  // The machine that collects both accounts loses power.
+  const n = said().length;
+  for (let i = 0; i < 13; i++) {
+    ahead += MIN;
+    await relay.tick();
+  }
+  assert.deepEqual(said().slice(n), ["opened: No updates from loft-pi"]);
+  for (const [, p] of loftPages) {
+    await p.goto(base + "/alerts");
+    assert.equal(await p.locator(".bundle a.incident").count(), 2);
+    await p.shot("66-one-collector-two-accounts");
+    await p.context().close();
+  }
+  note("LOFT HEARD:", said().join(" | "));
+}
+
+if (part === "house") {
+  // The established household on a bad evening.
+  ahead = 0;
+  const t = now(),
+    live = [
+      job("orchard", "Build container", linux, {
+        created: t - 14 * MIN,
+        start: t - 8 * MIN,
+        runner: "attic-tower",
+        status: "in_progress",
+        step: "docker build",
+      }),
+      job("orchard", "GPU tests", gpu, { created: t - 95 * MIN }),
+      job("orchard", "GPU nightly", gpu, { created: t - 41 * MIN }),
+      job("orchard", "Publish image", linux, { created: t - 12 * MIN }),
+      job("bramble", "Integration", linux, { created: t - 6 * MIN }),
+      job("bramble", "Train model", [...linux, "cuda"], {
+        created: t - 4 * MIN,
+      }),
+      job("bramble", "Release iOS", mac, { created: t - 20000 }),
+    ];
+  const bad = [
+    { ...tower, busy: true },
+    { ...closet, status: "offline" },
+    studio,
+  ];
+  await acorn.post("/channels", {
+    kind: "ntfy",
+    url: box.url + "/acorn-private-topic",
+  });
+  await acorn.post("/channels", { kind: "json", url: box.url + "/hook" });
+  for (let i = 28; i > 0; i--) {
+    ahead = -i * 2 * MIN;
+    await send(
+      bad,
+      live
+        .filter((j) => j.created <= now())
+        .map((j) =>
+          j.start > now()
+            ? { ...j, start: null, runner: "", status: "queued" }
+            : j,
+        ),
+    );
+  }
+  ahead = 0;
+  await send(bad, live);
+  // ntfy carries the title in an encoded header. Read it the way a phone would.
+  const phoned = () =>
+    box.got
+      .filter((x) => x.path === "/acorn-private-topic")
+      .map((x) =>
+        Buffer.from(
+          /^=\?UTF-8\?B\?(.+)\?=$/.exec(x.headers.title)[1],
+          "base64",
+        ).toString(),
+      );
+  await until(() =>
+    phoned().includes("closet-mini is offline and is the only match"),
+  );
+  assert.deepEqual(
+    phoned(),
+    box.got.filter((x) => x.path === "/hook").map((x) => x.json().title),
+    "both routes heard the same things, once each",
+  );
+  note(
+    "ALERTS DELIVERED:",
+    box.got
+      .filter((x) => x.path === "/hook")
+      .map((x) => x.json().event + ": " + x.json().title)
+      .join(" | "),
+  );
+
+  for (const width of widths) {
+    // The clock moves during each pass, so each one starts from a new reading.
+    ahead += 1000;
+    await send(bad, live);
+    const p = await visit(width);
+    await p.goto(base + "/signin");
+    await p.getByLabel("Email").fill(acorn.email);
+    await p.getByLabel("Password").fill("not my password");
+    await p.keyboard.press("Enter");
+    await p.getByRole("alert").waitFor();
+    await p.shot("07-sign-in-refused");
+    await p.getByLabel("Password").fill(password);
+    await p.keyboard.press("Enter");
+    await p.locator("#queue .row").first().waitFor();
+    await p.shot("10-queue-first-view", false);
+    await p.shot("10-queue");
+    note(
+      width,
+      "SUMMARY:",
+      (await p.locator("#summary").innerText()).replace(/\s+/g, " "),
+    );
+    note(
+      width,
+      "ACTIONS:",
+      (await p.locator("#actions").innerText()).replace(/\s+/g, " "),
+    );
+
+    // Keyboard: open the detail, reach it, close it both ways, and never lose focus or the page position.
+    const row = p.locator("#queue .row").nth(1),
+      key = await row.getAttribute("data-key");
+    await row.focus();
+    await p.keyboard.press("Enter");
+    assert.equal(await p.key(), key);
+    await p.locator("#detail article").waitFor();
+    const [r, d] = [
+      await row.boundingBox(),
+      await p.locator("#detail").boundingBox(),
+    ];
+    assert.ok(
+      d.y - (r.y + r.height) < 20 && d.y > r.y,
+      "detail opens directly under its row",
+    );
+    await p.shot("11-job");
+    await p.keyboard.press("Tab");
+    assert.equal(await p.key(), "close");
+    await p.keyboard.press("Enter");
+    assert.equal(await p.key(), key, "Close returns focus");
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("Escape");
+    assert.equal(await p.key(), key, "Escape returns focus");
+    assert.equal(await p.locator("#detail").innerHTML(), "");
+    await p.keyboard.press("v");
+    assert.match(await p.key(), /^job-/);
+    await p.keyboard.press("Escape");
+
+    // A refresh with new ages must not move focus, drop selected text or rebuild what is on screen.
+    const again = async () => {
+      ahead += 21000;
+      await p.evaluate(() => refresh());
+      await p.waitForTimeout(60);
+    };
+    await row.click();
+    await p.getByRole("link", { name: /Open in GitHub/ }).focus();
+    await p.evaluate(() => (window.before = document.activeElement));
+    const age = await row.locator("em").innerText();
+    await again();
+    await again();
+    await again();
+    assert.notEqual(await row.locator("em").innerText(), age, "ages moved on");
+    assert.ok(
+      await p.evaluate(
+        () => before === document.activeElement && before.isConnected,
+      ),
+      "a link in the detail keeps focus",
+    );
+    await p.keyboard.press("Escape");
+    const picked = await p.evaluate(() => {
+      const act = document.querySelector("#actions .act"),
+        range = document.createRange();
+      range.setStart(act.querySelector("h2").firstChild, 0);
+      range.setEnd(act.querySelector("code").firstChild, 4);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return String(getSelection());
+    });
+    await again();
+    assert.equal(
+      (await p.evaluate(() => String(getSelection()))).slice(0, 20),
+      picked.slice(0, 20),
+      "selected text survives",
+    );
+    const copy = p.locator("#actions [data-copy]").first();
+    await copy.click();
+    assert.equal(
+      await p.evaluate(() => navigator.clipboard.readText()),
+      "sudo ./svc.sh start",
+    );
+    assert.equal(await p.locator("#said").innerText(), "Copied");
+
+    const card = p.locator(".machine", { hasText: "closet-mini" });
+    await card.scrollIntoViewIfNeeded();
+    const before = await card.boundingBox();
+    await card.click();
+    const after = await card.boundingBox();
+    const box2 = await p.locator("#detail").boundingBox();
+    assert.ok(box2.y > after.y, "runner detail opens below its card");
+    assert.ok(
+      after.y + after.height > 0 && after.y < 900,
+      "the chosen card stays in view",
+    );
+    note(width, "runner card moved", Math.round(after.y - before.y), "px");
+    await p.shot("12-runner");
+    await p.keyboard.press("Escape");
+    await p.locator("#filter").fill("cuda");
+    assert.equal(await p.locator("#queue .row").count(), 1);
+    await p.locator("#filter").fill("");
+
+    await p.locator("#trends").click();
+    await p.locator(".find").waitFor();
+    await p.locator("#days summary").click();
+    assert.equal(
+      await p.locator("#days table").first().locator("tr").count(),
+      15,
+    );
+    await p.locator("#days svg g[data-tip]").nth(10).focus();
+    assert.notEqual(await p.locator("#days .tip").first().innerText(), "");
+    await p.keyboard.press("ArrowRight");
+    assert.equal(
+      await p.evaluate(
+        () =>
+          document.activeElement.nextElementSibling.nextElementSibling.dataset
+            .tip != null,
+      ),
+      true,
+      "arrow keys move along the bars",
+    );
+    await p.shot("13-trends");
+    // Every column can be read without scrolling a table sideways.
+    const clipped = () =>
+      p
+        .locator("#days .scroll")
+        .evaluateAll((all) =>
+          all
+            .filter((e) => e.scrollWidth > e.clientWidth)
+            .map((e) => e.getAttribute("aria-label")),
+        );
+    assert.deepEqual(await clipped(), []);
+    if (width === 390) {
+      await p.setViewportSize({ width: 320, height: 844 });
+      assert.deepEqual(await clipped(), []);
+      await p.setViewportSize({ width, height: 844 });
+      assert.equal(
+        await p
+          .locator("#days .stack td")
+          .nth(1)
+          .evaluate((e) => getComputedStyle(e, "::before").content),
+        '"Finished"',
+      );
+    }
+    assert.equal(
+      await p.getByRole("columnheader", { name: "Usual run" }).count(),
+      1,
+    );
+    // A half-written note survives a refresh and a change of period.
+    await p.getByLabel("What did you change?").fill("Half a thought");
+    for (const [days, rows] of [
+      [30, 31],
+      [90, 14],
+    ]) {
+      await p.getByRole("button", { name: days + " days" }).click();
+      await p.waitForFunction((n) => past?.period.days === n, days);
+      assert.equal(await p.key(), "range-" + days);
+      assert.equal(
+        await p.locator("#days table").first().locator("tr").count(),
+        rows,
+      );
+      await p.shot("13-trends-" + days);
+    }
+    assert.equal(
+      await p.getByLabel("What did you change?").inputValue(),
+      "Half a thought",
+    );
+    await p.reload();
+    await p.waitForFunction(() => past?.period.days === 90);
+    await p.getByRole("button", { name: "7 days", exact: true }).click();
+    await p.waitForFunction(() => past?.period.days === 7);
+    note(
+      width,
+      "FINDING:",
+      (await p.locator(".find").innerText()).replace(/\s+/g, " "),
+    );
+    await p.goto(base + "/alerts");
+    await p.shot("14-alerts");
+    await p.locator("a.incident").first().click();
+    await p.shot("15-alert");
+    await p.getByRole("link", { name: /in the queue/ }).click();
+    await p.locator("#detail article").waitFor();
+    // The menu stays where it is from page to page.
+    const menu = async (path) => {
+      await p.goto(base + path);
+      return Math.round(
+        (await p.getByRole("link", { name: "Settings" }).boundingBox()).x,
+      );
+    };
+    const spots = [await menu("/"), await menu("/alerts"), await menu("/plan")];
+    assert.ok(
+      Math.max(...spots) - Math.min(...spots) <= 12,
+      "the menu moves: " + spots,
+    );
+    await p.goto(base + "/settings");
+    await p.shot("16-settings");
+    const hours = p.locator("#quiet");
+    await hours.getByLabel("Use quiet hours").check();
+    assert.equal(
+      await hours.getByLabel("Time zone").inputValue(),
+      await p.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+      "the browser suggests its own zone",
+    );
+    await hours.getByRole("checkbox", { name: "Sat" }).uncheck();
+    await hours.getByRole("button", { name: "Save" }).click();
+    await p.getByText("Quiet hours are on.").waitFor();
+    assert.equal(
+      await hours.getByRole("checkbox", { name: "Sat" }).isChecked(),
+      false,
+    );
+    await p.shot("16-quiet-hours");
+    await hours.getByLabel("Use quiet hours").uncheck();
+    await hours.getByRole("button", { name: "Save" }).click();
+    await p.getByText("Quiet hours are off.").waitFor();
+    await p.goto(base + "/plan");
+    await p.shot("17-plan-trial");
+    await p.context().close();
+  }
+
+  // Honest states: partial, out of date, then nothing waiting.
+  const states = {
+    "20-partial": () =>
+      send(bad, live.slice(0, 4), {
+        fresh: 4,
+        total: 6,
+        errors: 2,
+        pending: 3,
+        backfill: 0,
+      }),
+    "21-out-of-date": () => (ahead += 6 * MIN),
+    "22-collector-silent": async () => (
+      (ahead += 10 * MIN),
+      await relay.tick()
+    ),
+    "23-clear": async () => {
+      // Old data in Trends is described as old, with no advice.
+      for (const [width, p] of pages) {
+        await p.goto(base + "/#trends");
+        await p.waitForFunction(() => past?.reading.stale);
+        const text = (await p.locator("#days").innerText()).replace(
+          /\s+/g,
+          " ",
+        );
+        assert.match(text, /when last checked/);
+        assert.doesNotMatch(text, /still waiting|waiting now/);
+        assert.equal(await p.locator(".find .gold").count(), 0);
+        await p.shot("22-trends-out-of-date", false);
+        note(width, "OLD TRENDS:", text.slice(0, 420));
+      }
+      await send(
+        [tower, closet, studio],
+        live.map((j) => {
+          const cuda = j.labels.includes("cuda"),
+            runner = j.labels.includes("gpu")
+              ? "closet-mini"
+              : j.labels.includes("macOS")
+                ? "studio-macbook"
+                : "attic-tower";
+          return {
+            ...j,
+            status: "completed",
+            result: cuda ? "cancelled" : "success",
+            runner: cuda ? "" : runner,
+            start: cuda ? null : j.start || now() - 3 * MIN,
+            end: now(),
+          };
+        }),
+      );
+    },
+  };
+  const sign = async (p) => {
+    await p.goto(base + "/signin");
+    await p.getByLabel("Email").fill(acorn.email);
+    await p.getByLabel("Password").fill(password);
+    await p.keyboard.press("Enter");
+    await p.locator("#summary h1").waitFor();
+  };
+  const pages = [];
+  for (const width of widths) {
+    const p = await visit(width);
+    await sign(p);
+    pages.push([width, p]);
+  }
+  for (const [name, change] of Object.entries(states)) {
+    await change();
+    for (const [width, p] of pages) {
+      await p.goto(base + "/");
+      await p.waitForFunction(() => data?.observed);
+      await p.shot(name);
+      note(
+        width,
+        name + ":",
+        (await p.locator("#summary").innerText()).replace(/\s+/g, " "),
+      );
+    }
+  }
+
+  // Cancelled while its label is still missing: watched, not recovered, and not shouting.
+  for (const [width, p] of pages) {
+    await p.goto(base + "/alerts");
+    const text = (await p.locator("main").innerText()).replace(/\s+/g, " ");
+    assert.match(text, /Nothing needs you now\. Still watching/);
+    await p.shot("24-still-watching");
+    note(width, "ALERTS:", text.slice(0, 400));
+    await p.locator("a.incident", { hasText: "cuda" }).click();
+    await p.getByText("Relay has not seen it fixed").waitFor();
+    await p.shot("25-not-fixed");
+  }
+
+  // The subscription, by hand, at both widths in turn: subscribe, decline, recover, cancel, change of mind, end.
+  const [, wide] = pages[0],
+    [, phone] = pages[1];
+  const go = (p, name) => p.getByRole("button", { name, exact: true }).click();
+  await wide.goto(base + "/checkout");
+  await wide.shot("30-checkout");
+  await phone.goto(base + "/checkout");
+  await phone.getByLabel("The payment is declined").check();
+  await go(phone, "Subscribe with test card");
+  await phone.getByRole("alert").waitFor();
+  await phone.shot("31-declined");
+  await go(wide, "Subscribe with test card");
+  await wide.getByText("You’re subscribed.", { exact: true }).waitFor();
+  await wide.shot("32-subscribed");
+  await phone.goto(base + "/test-controls");
+  await phone.shot("33-test-controls");
+  await wide.goto(base + "/test-controls");
+  await wide.shot("33-test-controls");
+  await go(wide, "Is declined");
+  await go(wide, "31 days");
+  await go(wide, "1 day");
+  await go(wide, "1 day");
+  await phone.goto(base + "/plan");
+  await phone.shot("34-payment-late");
+  await phone.getByRole("link", { name: "Pay now" }).click();
+  await go(phone, "Subscribe with test card");
+  await go(phone, "Cancel plan");
+  await phone.shot("35-cancelled");
+  await go(phone, "Keep my plan");
+  await go(phone, "Cancel plan");
+  await go(wide, "31 days");
+  for (const [, p] of pages) {
+    await p.goto(base + "/plan");
+    await p.shot("36-ended");
+    await p.goto(base + "/");
+    await p.waitForFunction(() => data?.observed);
+    await p.shot("37-queue-after-end");
+  }
+  assert.equal(
+    (await api(base, "observe", reading([tower], []), pairing.token)).status,
+    402,
+  );
+  await wide.goto(base + "/checkout");
+  await go(wide, "Subscribe with test card");
+  await wide.shot("38-restarted");
+  ahead += MIN;
+  await send([tower, closet, studio], []);
+  for (const [, p] of pages) await p.context().close();
+
+  const news = box.got
+    .filter((x) => x.path === "/hook" && x.json().event === "plan")
+    .map((x) => x.json().title);
+  note("PLAN NEWS DELIVERED:", news.join(" | "));
+  for (const title of [
+    /trial ends on/,
+    /payment was declined/,
+    /stopped watching/,
+    /active again/,
+  ])
+    assert.ok(
+      news.some((x) => title.test(x)),
+      title + " in " + news,
+    );
+}
+
+assert.deepEqual(errors, []);
+note(
+  "No page errors, no horizontal overflow at 1440, 390 or 320, no targets under 24px.",
+);
+await closeAll();
+clean();

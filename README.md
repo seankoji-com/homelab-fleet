@@ -1,1 +1,217 @@
-# homelab-fleet
+# Relay
+
+Relay shows which GitHub Actions jobs are waiting for self-hosted runners, why each one is waiting and what to do next.
+
+This repository holds two separate products that share one live view.
+
+| | Private view | Relay for households |
+|---|---|---|
+| Who uses it | The owner only | Anyone who signs up on a server you run |
+| Code | `api/`, `collector/` | `saas/` |
+| Sign-in | Cloudflare Access | Email and password |
+| Storage | Vercel Runtime Cache, one hour | One SQLite file, 90 days of history |
+| Alerts and billing | None | Alerts, and a simulated US$5 subscription |
+
+They share `lib/live.html`, `lib/hardware.html` and `lib/diagnosis.js`. They never share data, keys or sign-in. The Vercel deployment leaves out `saas/`.
+
+## Relay for households
+
+### Try it on this machine
+
+You need Node 24.
+
+```sh
+npm ci --ignore-scripts
+npm run saas:local
+```
+
+Open http://127.0.0.1:4310 and create a household. Local mode opens sign-up, simulates billing and allows alerts to addresses on your own network. It only listens on this machine. Data is kept in `.saas/relay.sqlite`, so it survives a restart.
+
+### Connect runners
+
+The setup page gives you three commands. They download `relay-collector.mjs`, pair it with a one-time code and start it.
+
+- The collector is one file with no dependencies. It needs Node 22 or later and runs on Linux, macOS or Windows.
+- It reads GitHub with GET requests only. Your GitHub token stays in `~/.relay` on that machine, or comes from `gh` with `--use-gh`.
+- It sends repository, job, step and runner names, labels, results and times. It never sends code, logs or the token.
+- `node relay-collector.mjs service` writes a systemd or launchd entry, or prints a Task Scheduler command. It also prints how to start it, restart it and read its log.
+- `node relay-collector.mjs check` tests GitHub access and names any missing permission.
+- In an organisation, the collector reads shared runners. If some runners are registered to single repositories, pair with `--repos a,b` and also grant repository Administration, read-only. Without that, Relay does not know those runners exist and may report that nothing matches.
+- For a second GitHub account, set `RELAY_HOME` to another folder and pair again.
+
+If GitHub rejects the token, the collector stops using it, tells Relay and resumes when you replace the token file. If Relay is down, finished jobs wait on disk and are sent later. After you disconnect a machine in Settings, its next upload is refused.
+
+### What opens an alert
+
+| Alert | When |
+|---|---|
+| No match | No runner has a job's labels |
+| Offline | The only matching runner has been offline for two minutes |
+| Held back | A matching runner has been idle for three minutes and has not taken the job |
+| Long wait | A job has waited 15 minutes for a busy runner |
+| Not moving | A problem was fixed, but none of the jobs behind it has started for an hour |
+| Stalled | A job has run 1.5 times its usual time, or two hours with no history |
+| Runner lost | A runner went offline during a job |
+| All offline | Every runner of an account has been offline for 10 minutes, whether or not a job is waiting |
+| No runners | GitHub has stopped listing the last runner of an account, after it went offline |
+| Silent collector | Nothing heard for 10 minutes |
+| GitHub access | The token was rejected or lacks a permission |
+
+You can change the minutes in Settings. A partial or missing reading never closes an alert.
+
+A runner is identified by its account, repository and name together. One machine registered to three repositories is three registrations, each with its own state, jobs and downtime.
+
+### What one alert covers, and how it ends
+
+One problem is one alert. It reminds you daily while it needs you.
+
+- **Repeated pushes.** If a job ends without running, the alert stays under "Still watching" while its cause remains, and the next job stuck the same way joins it. You hear about it again if that job waits 15 minutes, or your own limit if that is longer. After each such message the pause before the next one grows: 30 minutes, then 2, 4 and 6 hours. It starts again after a day without one. When a pause will outlast the usual 15 minutes, the message says until when. The alert closes after a day with no such job, or after 6 hours for long waits and held-back jobs.
+- **A new cause.** If the same job starts waiting for a different reason, the same alert is updated and you hear about each cause once.
+- **Fixed, with a queue behind it.** When the runner is back or has the label but jobs are still in line, the page says so with the next reading. The message follows once the fix has lasted 2 minutes, half an hour the second time and 6 hours after that. It is not called recovered until the last of those jobs has started. If none of them starts for an hour (or your long-wait limit, if longer), that is a new problem and you hear about it, with what the runner is doing if Relay can see it. If the first problem returns, that is news again.
+- **Held-back jobs.** One alert per account, about the runners that took nothing. Another runner is news. Another repository is news only if the runner has been seen at work since, because then the repository is what it refuses. The second message is at least 10 minutes after the first, then 20, 40 and so on. Later jobs that only those idle runners could take share the cause.
+- **An idle runner beside working ones.** The jobs are in line, not blocked, and Relay says to fix the idle runner before adding another. The alert ends when that runner is seen to take a job. A job that starts elsewhere does not end it.
+- **Long waits.** One alert per account and set of labels while the line stays long. It is over when nobody in that line has waited more than half your limit, not when the first job starts.
+- **Separate causes stay separate.** A second machine's trouble never replaces an alert about the first. An alert that became part of another one carries on if it stands alone again, without repeating itself.
+- **One collector, several accounts.** Accounts that one machine stopped reporting within 5 minutes of each other share one message out and one back. If only some return, the message waits up to 10 minutes and then says which are missing.
+- **One machine, several registrations.** Registrations are covered by one alert only if they share a name and platform, and Relay saw them go offline within five minutes of each other. A shared name alone is never enough. The alert recovers only when every registration that was needed is back.
+- **Several machines at once.** Each keeps its own alert and page. Outages that began within 5 minutes of each other, or came up in one reading, go out as one message that names every machine and its waiting job. The first stuck job is reported at once, with any other machine that went offline at about the same time. Jobs that then get stuck on a machine already named share one follow-up up to 10 minutes later. News that part of them is back waits up to 10 minutes for the rest, and is withdrawn if that machine drops again. Relay says when machines went offline, never why.
+- **A problem that keeps coming back.** The second time within 6 hours, it has to stay clear for an hour before Relay calls it recovered. After that, 6 hours.
+
+| Ends as | Webhook `event` | When |
+|---|---|---|
+| Recovered | `resolved` | Relay saw it fixed: the runner is back, a runner has the label, or the job started. Never while its job still waits |
+| Not fixed, quiet | `ended`, once | Its jobs ended without running, and the cause was never seen to clear |
+| Runner removed | `ended` | GitHub stopped listing the runner while it was offline |
+| Ended | `ended` | A slow job failed, was cancelled or timed out |
+| No longer watched | None | You disconnected the collector |
+
+The other events are `opened`, `changed` (same alert, new cause), `eased` (fixed, jobs still in line), `reminder`, `plan`, `weekly` and `test`.
+
+**What you hear, and when.** Every open alert's page has a line for each route: whether it was told, why Relay is holding back, and when the next message comes if nothing changes. The same rules decide the messages, so the page and a message never promise different things.
+
+One message can cover several alerts. A webhook gets all of them in `incidents`, each with its own `id`, `event`, `title`, `why`, `todo`, `command` and `url`. `event` and `incident` describe the most pressing one. `asOf` is the time of the reading behind the message.
+
+### Quiet hours
+
+Quiet hours are off until you set them in Settings. You choose the times, the days they start on and a time zone. The end follows the clock on the wall, including when clocks change.
+
+- **In both modes** a machine may be off. An offline runner that no job needs, or a quiet collector, is not a problem until quiet hours are over and it has had its usual minutes to come back.
+- **"Still message me if a job is stuck"** sends every other alert as usual.
+- **"Hold every alert until the end"** also holds messages. At the end Relay sends one message with current details. A problem that was fixed by then is left out. If its jobs gave up but the cause is still there, you hear that. Retries of earlier messages wait as well.
+- **The weekly summary** waits for quiet hours to end in both modes.
+- The Alerts page always shows everything. Plan messages are never held.
+
+If a machine goes offline at about the same time on three days, the alert suggests quiet hours.
+
+### Delivery
+
+Alerts go to ntfy, Discord, Slack or a webhook signed with HMAC-SHA256. Failed messages are retried ten times over about seven hours, never more than an hour apart. When a route works again, everything waiting for a retry goes at once. A route that fails gets a pause, or the one it asks for, before anything else is sent to it.
+
+**Late messages.** While a message waits for quiet hours or another try, each check brings its details up to date. If it still says the same thing it keeps its ID and its place in the retries. If the cause changed or the problem ended, a new message with a new ID takes its place, so nobody gets an alert that is already over. A route that was down for the whole problem gets one message that says how it ended and what it was. If there has been no newer reading for five minutes, the title starts with "As of" and the time, on your quiet-hours clock or in UTC, and the text says how old it is.
+
+**What counts as heard.** Relay keeps, for each route, which causes its delivered messages named. A message that was withdrawn, refused or failed every try counts for nothing. If good news may have arrived although nobody confirmed it, Relay allows for that and corrects it if it stops being true. Relay says it again when the route works, when another job gets stuck on the same cause, or after a day. It does not repeat it on every reading. A route added while something is wrong hears about it at the next check. A recovery is sent only to routes that heard of the problem. The alert's timeline shows what happened to every message.
+
+Delivery is **at least once**. A message is saved together with its alert, and marked delivered only after the address answers. If Relay stops between those two moments, it sends the message again when it starts. The repeat has the same ID:
+
+- **Webhook:** drop a repeat by `id` in the body, which is also the `X-Relay-Delivery` header.
+- **ntfy:** Relay sends the ID as `X-Sequence-ID`. An ntfy server and app that support it replace the first notification.
+- **Discord and Slack:** they show a repeat twice.
+
+A weekly summary is optional. It goes out on Mondays at 08:00 in your time zone, or when quiet hours end, with the biggest cause of waiting and what to change.
+
+### Subscription
+
+Billing is simulated. No payment provider is connected and no card details are requested.
+
+- The trial lasts 14 days. A subscription is US$5 a month per household.
+- After a declined renewal, Relay retries every two days and keeps working for seven.
+- After you cancel, everything works until the paid month ends. Collection and alerts then stop.
+- You can read and download history for 30 more days. It is then erased. Restarting before that carries on with the same history.
+- Plan news goes to the same routes as alerts: 3 days before a trial ends, when a payment is declined, 2 days before a late plan stops, when Relay stops watching, 7 days before history is erased, and when the plan is active again. It does not depend on the collector. A route added late still gets the news that applies. After the usual tries, a failed message is offered once a day for a week.
+- History is never erased without that 7-day warning. If the server was off, erasure moves back to allow for it.
+
+`/test-controls` moves the billing date and sets whether the test card works. The page exists only with test billing.
+
+### Run a server
+
+`npm run saas` starts with sign-up closed and billing off.
+
+| Variable | Meaning |
+|---|---|
+| `RELAY_DB` | Path to the SQLite file. Default `.saas/relay.sqlite` |
+| `PORT`, `RELAY_HOST` | Default `4310` on `127.0.0.1` |
+| `RELAY_PUBLIC_URL` | Public https address. Required to listen beyond this machine |
+| `RELAY_SIGNUP` | `open` or `closed` |
+| `RELAY_BILLING` | `off` or `test` |
+| `RELAY_ALLOW_PRIVATE_WEBHOOKS` | `1` allows alerts to private addresses. Leave it off for a shared server |
+| `RELAY_TRUST_PROXY` | `1` reads the visitor address from the last `X-Forwarded-For` entry |
+| `RELAY_SMTP_HOST`, `RELAY_SMTP_PORT` | Mail server for account recovery. Off unless set. Default port `587`, or `465` with `tls` |
+| `RELAY_SMTP_SECURITY` | `starttls` (default) or `tls`. Both require encryption and a valid certificate. `none` works only for a mail server on the same machine |
+| `RELAY_SMTP_USER`, `RELAY_SMTP_PASSWORD` or `RELAY_SMTP_PASSWORD_FILE` | Sign-in for the mail server. Leave out if it needs none |
+| `RELAY_MAIL_FROM` | Address that account email comes from. Required with a mail server |
+
+Run one server process per database. Back up with `sqlite3 relay.sqlite ".backup copy.sqlite"`. The file holds alert addresses and signing secrets, so protect it.
+
+### Getting back in
+
+A recovery code works after a forgotten password. At sign-up it can be copied or downloaded, and Relay asks for its last 4 characters to check it was saved. It can be reopened for an hour. Someone signed in can make a new one in Settings with their password.
+
+Recovery by email is an optional second way. It is **off until you set a mail server** (see the table above) and needs an https `RELAY_PUBLIC_URL`, because messages carry links. Without one the option is hidden, and a lost code means a lost household. Set one before you open sign-up.
+
+- At start-up Relay signs in to the mail server, sends nothing, and logs whether that worked. Half a configuration stops the server.
+- Relay sends only account messages: the code that proves an address, reset links, and notices about changes. If a code cannot be sent, the page says so.
+- A failed connection is retried three times in about a minute. A refusal is final. After a rejected password Relay leaves the mail server alone for 10 minutes. Retries are kept in memory, so after a restart people ask for a new link.
+- The log names the kind of failure, never an address, a code or a link.
+- `npm run saas:local` writes each message to `.saas/mail` and never sends it, whatever is set.
+- It has been tested only against a pretend mail server on loopback, not with a real provider.
+
+How it works for a household:
+
+- An address does nothing until its owner, signed in to that household, types the code sent to it. Sending a code needs the current password. It lasts 15 minutes and five tries.
+- The reset link lasts 30 minutes, works once, and only the newest counts. Opening it changes nothing. Setting the password signs out every browser and replaces the recovery code.
+- The page answers the same whether or not an account exists. Codes and links are stored only as hashes.
+- Moving or removing the address, or resetting by email, sends a notice to the address that was in use.
+- Anyone who can read that mailbox can take over the household. The settings page says so.
+
+The database upgrades itself when a newer Relay first opens it. An older Relay then refuses to open it, so back it up first.
+
+## Private view
+
+The owner dashboard is served at `/` and the synthetic replay at `/replay`. Replace `example-org` in `collector/poll.mjs`, `collector/scan.mjs` and `api/relay.js` with the GitHub organisation. Configure the upload URL in `collector/send.mjs`. Set the hostname, email, issuer and audience in `lib/security.js` to match your Cloudflare Access application. The example values are placeholders.
+
+The Mac collector reads recent workflow runs and per-attempt jobs through GitHub CLI. It prioritises active and recently pushed repos, rotating through other visible, unarchived repos. It reads the organisation runner list through Fleety's supported read command. These credentials stay on the Mac. A separate Pi invocation sends only aggregate statistics to the local Qwen4 model. No job text enters that prompt.
+
+The collector signs each upload with a local Ed25519 key. The Vercel function verifies the signature and timestamp and keeps a snapshot in Runtime Cache for up to one hour. Eviction leaves an unavailable feed until the next upload. Cloudflare Access allows the configured owner's Google account. The origin also requires the canonical hostname and an Access JWT with the expected issuer, app audience, expiry, type and owner. Direct Vercel aliases accept signed uploads but cannot show the dashboard. Only the Vercel certificate challenge path is exempt from Access.
+
+### Operating the private collector
+
+For a new installation, `node collector/setup.mjs` creates a publisher key pair once. Deploy the matching public key with the API. Do not overwrite an existing key. The deployment contains only the API, lib, package manifests, public placeholder and Vercel configuration. Set `RELAY_PUBLISHER_JWK` on the server to the contents of `.state/publisher.json`. Never upload `.state/publisher.pem`.
+
+`node collector/agent.mjs` generates two launchd plists in the ignored state directory using the current working directory and Node executable. The poll job runs every 75 seconds and the insight job every 600 seconds during this login. A sleeping Mac, logout or removal of the working directory interrupts collection. For persistence the plists and code need a durable installation. Inspect the two local logs for status. If access fails, verify the relevant client and resolve the cause before clearing the stop flag. Never reset a failed credential automatically.
+
+The launchd job runs `collector/` straight from the working tree, so a change there affects the live collector at once.
+
+## Reading the numbers
+
+- A waiting job is unassigned, queued, asks for a self-hosted runner and was checked in the last three minutes.
+- "At least" means some repositories were not checked, so more jobs may be waiting. A reading older than three minutes keeps its facts and loses its advice.
+- Age starts when GitHub creates the job. Approvals and dependencies may delay when it can start.
+- Label matching ignores case. GitHub does not tell Relay which repositories a runner group allows, so an idle match can still be refused.
+- A runner that has been idle for three minutes while a job it could run waited is not counted as spare capacity. Its card says how many jobs it has not taken.
+- "Keeping up" needs a free runner and no gap. With nothing waiting, Relay says so if no runner is registered, none is online, an offline runner has no stand-in, or every online runner is busy.
+- "3rd of 5" is the order by age among jobs that match the same runners. GitHub does not promise to follow it. An estimate is for the next slot to open, never for when one job starts.
+- Causes are ordered by job count times age. One that never clears by itself counts five times as much as a queue that is moving.
+- In household Trends a wait counts on the day it ended: when the job started, when it ended without starting, or at the last reading if it is still waiting. "19 in 20" covers only jobs that started, and jobs that never started are shown beside it. GitHub does not say why a job was cancelled, so neither does Relay. The private view's history holds only jobs that started.
+- Trends cover 7, 30 or 90 days. Relay compares 7 and 30 days with the period before. It keeps 90 days, so it compares the last 45 with the 45 before. A comparison needs history for at least three quarters of the older side and a recent reading for the newer side.
+- When the last reading is more than three minutes old, Trends says what was waiting "when last checked" and gives no advice.
+- "19 in 20" is the 95th percentile. A job needs 20 finished runs before Relay uses its usual time. A long run alone does not prove a stall.
+- In the household service, gaps between readings count as neither uptime nor downtime. In the private view, busy percentages come from online samples over the last day, and local history keeps 14 days.
+
+## Development
+
+- `npm test` runs every unit and end-to-end test. The household tests start real servers and collectors on loopback against a synthetic GitHub.
+- `npm run saas:ui -- OUTPUT_DIR` drives every household flow in Chromium at 1440 and 390 pixels and saves screenshots. Its four parts run side by side. Add `new`, `rack`, `house` or `trust` to run one. Set `RELAY_PLAYWRIGHT` and `RELAY_CHROMIUM` if Playwright is installed elsewhere.
+- After editing `lib/diagnosis.js`, run `npm run sync` to update the copy inside `lib/live.html`. A test checks this.
+- `node tests/display.mjs OUTPUT_DIR` checks the private view, machine pictures and replay in Chromium. It uses made-up data and never reads `.state`.
+
+Keep the private state directory and `.saas/` outside Git and deployments. Never publish a directory containing either.

@@ -1,0 +1,3815 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Relay · GitHub Actions</title
+  ><style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      margin: 0;
+      background: transparent;
+    }
+    main {
+      container: relay/inline-size;
+      width: 100%;
+    }
+    .ins {
+      --pearl: #eef8fa;
+      --haze: #a3bac8;
+      --dim: #7f98a8;
+      --teal: #68e8dc;
+      --gold: #ffc27a;
+      --coral: #ff9a83;
+      --line: #93bfcc26;
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      border-radius: 14px;
+      padding: 0 18px 16px;
+      color: var(--pearl);
+      color-scheme: dark;
+      font:
+        14px/1.42 "Avenir Next",
+        "Avenir",
+        system-ui,
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+      background:
+        radial-gradient(
+          90% 520px at 62% 300px,
+          #17394a 0,
+          #0f2836 38%,
+          transparent 78%
+        ),
+        linear-gradient(168deg, #0b1d29, #08151f 46%, #070f19);
+    }
+    h1,
+    h2,
+    h3,
+    p,
+    ul,
+    dl,
+    dd,
+    table {
+      margin: 0;
+      padding: 0;
+    }
+    ul {
+      list-style: none;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      letter-spacing: inherit;
+    }
+    button {
+      background: none;
+      border: 0;
+      padding: 0;
+      cursor: pointer;
+      touch-action: manipulation;
+      text-align: left;
+    }
+    :is(button, input, select, a, [tabindex]):focus-visible {
+      outline: 2px solid #ffd79f;
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+    b {
+      font-weight: 600;
+    }
+    .gold {
+      color: var(--gold);
+    }
+    .teal {
+      color: var(--teal);
+    }
+    .coral {
+      color: var(--coral);
+    }
+    .haze {
+      color: var(--haze);
+    }
+    [hidden],
+    .sm {
+      display: none !important;
+    }
+
+    html {
+      background: #070f19;
+    }
+    .ins {
+      min-height: 100vh;
+      padding: 0 clamp(14px, 3vw, 54px) 54px;
+      border-radius: 0;
+    }
+    main {
+      max-width: 1700px;
+      margin: auto;
+    }
+    header,
+    .brand,
+    nav,
+    .line,
+    .pair {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header {
+      min-height: 60px;
+      padding: 15px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand {
+      font-size: 21px;
+      font-weight: 680;
+      gap: 8px;
+    }
+    .brand svg {
+      width: 28px;
+    }
+    nav {
+      margin-left: auto;
+    }
+    button,
+    a {
+      color: var(--haze);
+      text-decoration: none;
+      font-weight: 560;
+    }
+    button:hover,
+    a:hover,
+    button[aria-pressed="true"] {
+      color: var(--pearl);
+      background: #82bed01c;
+    }
+    nav > * {
+      padding: 8px 11px;
+      border-radius: 8px;
+    }
+    #fresh {
+      margin-left: auto;
+    }
+    h1 {
+      font-size: clamp(26px, 3vw, 46px);
+      line-height: 1.1;
+      letter-spacing: -0.04em;
+      margin: 22px 0 9px;
+    }
+    h2 {
+      font-size: 16px;
+      letter-spacing: -0.02em;
+    }
+    h3 {
+      font-size: 14px;
+      margin: 16px 0 6px;
+    }
+    p {
+      margin: 5px 0;
+    }
+    .line,
+    .pair {
+      justify-content: space-between;
+    }
+    .line {
+      margin: 14px 0 8px;
+    }
+    small,
+    .note {
+      color: var(--haze);
+      font-size: 13px;
+    }
+    small {
+      display: block;
+    }
+    .board {
+      display: grid;
+      grid-template-columns: minmax(345px, 32%) 1fr;
+      gap: 3vw;
+      margin-top: 20px;
+    }
+    .board > * {
+      min-width: 0;
+    }
+    input {
+      color: var(--pearl);
+      background: #0616238c;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 11px;
+      max-width: 100%;
+      width: 145px;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      align-items: center;
+      width: 100%;
+      padding: 11px 6px;
+      border-top: 1px solid var(--line);
+      color: var(--pearl);
+      overflow-wrap: anywhere;
+    }
+    .row em {
+      font-style: normal;
+      font-weight: 500;
+      font-size: 13px;
+    }
+    .row strong {
+      font-weight: 570;
+    }
+    .row.selected {
+      background: #76c9d215;
+      box-shadow: inset 2px 0 var(--gold);
+    }
+    .runners {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+      gap: 8px;
+    }
+    .machine {
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      padding: 12px;
+      overflow-wrap: anywhere;
+      position: relative;
+      min-width: 0;
+      color: var(--pearl);
+    }
+    .machine canvas {
+      display: block;
+      margin: auto;
+      width: 140px;
+      max-width: 100%;
+      height: auto;
+    }
+    .machine em {
+      font-style: normal;
+    }
+    .machine.on {
+      border-color: var(--gold);
+      background: #ffb84a0e;
+    }
+    #history {
+      width: 100%;
+      display: block;
+      height: 132px;
+    }
+    .strip {
+      height: 4px;
+      background: #25404f;
+      border-radius: 3px;
+      overflow: hidden;
+      margin: 9px 0 5px;
+    }
+    .strip i {
+      display: block;
+      background: var(--teal);
+      height: 100%;
+    }
+    article {
+      border: 1px solid #a7cdde30;
+      border-radius: 10px;
+      padding: 15px 18px;
+      margin: 17px 0;
+      background: #0717237a;
+      overflow-wrap: anywhere;
+    }
+    article a {
+      color: var(--teal);
+      text-decoration: underline;
+    }
+    .ai {
+      border-left: 2px solid var(--teal);
+    }
+    .dim {
+      opacity: 0.55;
+    }
+    .empty {
+      padding: 24px 0;
+      color: var(--haze);
+    }
+    .sep {
+      border-top: 1px solid var(--line);
+      padding-top: 13px;
+      margin-top: 16px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: right;
+    }
+    td,
+    th {
+      padding: 10px 2px;
+      border-bottom: 1px solid var(--line);
+    }
+    th:first-child,
+    td:first-child {
+      text-align: left;
+    }
+    #alerts {
+      font-weight: 600;
+      color: var(--coral);
+    }
+    @media (max-width: 840px) {
+      .board {
+        display: block;
+      }
+      nav {
+        margin-left: 0;
+        gap: 1px;
+      }
+      nav > * {
+        padding: 10px 7px;
+      }
+      header {
+        gap: 3px 9px;
+      }
+      #fresh {
+        font-size: 12px;
+      }
+      .runners {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      input {
+        height: 44px;
+      }
+      .machine {
+        padding: 8px;
+      }
+      .brand {
+        font-size: 18px;
+      }
+      .empty {
+        padding: 8px 0 14px;
+      }
+      .machine canvas {
+        width: 120px;
+      }
+      .line {
+        gap: 6px;
+      }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .machine.on canvas {
+        animation: pulse 3s ease-in-out infinite alternate;
+      }
+      @keyframes pulse {
+        to {
+          filter: brightness(1.22);
+        }
+      }
+    }
+    /* Queue verdict, next actions and in-place detail */
+    .sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    code {
+      font:
+        0.9em/1.5 ui-monospace,
+        "SF Mono",
+        Menlo,
+        Consolas,
+        monospace;
+      background: #82bed01f;
+      border-radius: 5px;
+      padding: 1px 5px;
+      overflow-wrap: anywhere;
+    }
+    h1 {
+      text-wrap: balance;
+    }
+    h1 span {
+      display: inline-block;
+    }
+    #summary p {
+      font-size: 15px;
+    }
+    .badge {
+      background: var(--coral);
+      color: #240c05;
+      border-radius: 9px;
+      padding: 0 6px;
+      font-size: 12px;
+    }
+    .banner {
+      padding: 10px 14px;
+      margin: 14px 0 0;
+      border: 1px solid currentColor;
+      border-radius: 9px;
+      font-weight: 560;
+    }
+    #actions {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .act {
+      border: 1px solid #a7cdde30;
+      border-left: 3px solid var(--haze);
+      border-radius: 10px;
+      padding: 12px 15px;
+      background: #0717237a;
+      overflow-wrap: anywhere;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    .act.coral-edge {
+      border-left-color: var(--coral);
+    }
+    .act.gold-edge {
+      border-left-color: var(--gold);
+    }
+    .act.teal-edge {
+      border-left-color: var(--teal);
+    }
+    .act h2 {
+      font-size: 16px;
+    }
+    .act p {
+      color: #c9dae2;
+    }
+    .act .go,
+    .soft {
+      margin-top: auto;
+      min-height: 36px;
+      padding: 7px 0;
+      color: var(--teal);
+      text-decoration: underline;
+      font-weight: 560;
+    }
+    .act .go {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    :is(.act .go, .soft):hover {
+      background: none;
+      color: var(--pearl);
+    }
+    .more {
+      display: block;
+      width: 100%;
+      min-height: 44px;
+      padding: 7px 6px;
+      border-top: 1px solid var(--line);
+    }
+    .cmd {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 100%;
+      vertical-align: middle;
+    }
+    .cmd code {
+      padding: 4px 8px;
+      min-width: 0;
+      user-select: all;
+    }
+    .cmd button {
+      position: relative;
+      flex: none;
+      min-height: 30px;
+      padding: 3px 10px;
+      border: 1px solid #a7cdde40;
+      border-radius: 7px;
+      color: var(--pearl);
+      font-size: 13px;
+    }
+    .cmd button.did {
+      color: transparent;
+    }
+    .cmd button.did::after {
+      content: attr(data-said);
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: var(--teal);
+      font-size: 12px;
+    }
+    .rank {
+      color: var(--haze);
+    }
+    h2[tabindex] {
+      scroll-margin-top: 14px;
+    }
+    h2:focus {
+      outline: none;
+    }
+    h2:focus-visible {
+      outline: 2px solid #ffd79f;
+      outline-offset: 4px;
+      border-radius: 4px;
+    }
+    #jumps {
+      display: none;
+    }
+    .ranges {
+      display: inline-flex;
+      gap: 2px;
+      margin-top: 18px;
+      padding: 3px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .ranges button {
+      min-height: 36px;
+      padding: 6px 14px;
+      border-radius: 7px;
+    }
+    .ranges + .find {
+      margin-top: 12px;
+    }
+    #next {
+      grid-column: 1 / -1;
+    }
+    .board {
+      row-gap: 10px;
+      margin-top: 4px;
+    }
+    #more-actions {
+      margin-top: 8px;
+    }
+    .why {
+      font-size: 13.5px;
+      font-weight: 500;
+      display: block;
+    }
+    .row {
+      min-height: 44px;
+    }
+    .runtime {
+      height: 4px;
+      border-radius: 3px;
+      background: #25404f;
+      margin-top: 7px;
+      overflow: hidden;
+      display: block;
+    }
+    .runtime i {
+      display: block;
+      height: 100%;
+      background: var(--teal);
+    }
+    .runtime i.over {
+      background: var(--coral);
+    }
+    #detail:empty {
+      display: none;
+    }
+    #detail {
+      grid-column: 1 / -1;
+      min-width: 0;
+    }
+    #detail article {
+      margin: 6px 0 12px;
+      border-color: #ffc27a66;
+    }
+    .close {
+      float: right;
+      min-height: 40px;
+      padding: 8px 12px;
+      margin: -6px -8px 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+    }
+    .who {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0 12px;
+      width: 100%;
+      padding: 8px 6px;
+      min-height: 44px;
+      align-items: center;
+      border-top: 1px solid var(--line);
+      color: var(--pearl);
+    }
+    .who small {
+      grid-column: 1;
+    }
+    .who em {
+      font-style: normal;
+      font-size: 13px;
+      grid-row: 1;
+      grid-column: 2;
+    }
+    .runners {
+      grid-auto-flow: dense;
+      align-items: stretch;
+    }
+    .machine {
+      display: flex;
+      flex-direction: column;
+    }
+    .machine > * {
+      width: 100%;
+    }
+    .machine .pair {
+      flex-wrap: nowrap;
+      align-items: baseline;
+    }
+    .machine .pair b {
+      min-width: 0;
+    }
+    .machine .pair em {
+      flex: none;
+      white-space: nowrap;
+    }
+    .machine canvas {
+      width: 140px;
+    }
+    .out {
+      font-weight: 600;
+    }
+    .setup {
+      max-width: 720px;
+      margin-top: 34px;
+    }
+    .cta {
+      display: inline-block;
+      background: var(--teal);
+      color: #04211f;
+      border-radius: 9px;
+      padding: 11px 18px;
+      font-weight: 600;
+      margin-top: 8px;
+    }
+    .cta:hover {
+      background: #8df2e8;
+      color: #04211f;
+    }
+
+    /* Trends */
+    .tiles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin: 16px 0;
+    }
+    .tile {
+      border: 1px solid #a7cdde30;
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: #0717237a;
+    }
+    .tile b {
+      display: block;
+      font-size: 24px;
+      letter-spacing: -0.03em;
+    }
+    .find {
+      border: 1px solid #a7cdde30;
+      border-left: 3px solid var(--gold);
+      border-radius: 10px;
+      padding: 14px 18px;
+      margin-top: 18px;
+      background: #0717237a;
+    }
+    .find h2 {
+      font-size: 20px;
+    }
+    .find p {
+      font-size: 15px;
+      max-width: 80ch;
+    }
+    .charts {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr));
+      gap: 10px 34px;
+    }
+    .charts figure {
+      margin: 10px 0 0;
+      min-width: 0;
+      position: relative;
+    }
+    .charts svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .charts text {
+      fill: var(--haze);
+      font-size: 11px;
+    }
+    .charts .hit {
+      fill: transparent;
+    }
+    .charts g:hover .hit,
+    .charts g:focus .hit {
+      fill: #ffffff12;
+    }
+    .charts g:focus {
+      outline: none;
+    }
+    .tip {
+      min-height: 20px;
+      color: #d3e4ea;
+      font-size: 13px;
+    }
+    .key i {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      margin: 0 5px 0 12px;
+    }
+    .scroll {
+      overflow-x: auto;
+    }
+    /* The household pages keep their menu on the right. This one does the same, so it never jumps. */
+    @media (min-width: 841px) {
+      .house nav {
+        order: 3;
+        gap: 4px;
+      }
+      .house #fresh {
+        margin-left: 6px;
+      }
+      .house header {
+        padding: 13px 0;
+      }
+    }
+    /* On a phone each row becomes a small card with its headings, so no column is ever cut off. */
+    @media (max-width: 700px) {
+      .stack,
+      .stack tbody,
+      .stack td {
+        display: block;
+      }
+      .stack tr:first-child {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+      .stack tr {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px 12px;
+        padding: 12px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      /* Seven values fit in two lines instead of three. */
+      .stack.wide tr {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px 8px;
+      }
+      #days .stack td {
+        border: 0;
+        padding: 0;
+        text-align: left;
+        white-space: normal;
+      }
+      #days .stack td:not(:first-child) {
+        padding-left: 0;
+      }
+      #days .stack td:first-child {
+        grid-column: 1 / -1;
+        font-weight: 600;
+      }
+      .stack td:not(:first-child)::before {
+        content: attr(data-th);
+        display: block;
+        color: var(--haze);
+        font-size: 12.5px;
+      }
+    }
+    .split {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+      gap: 0 40px;
+    }
+    #days .split {
+      margin-top: 28px;
+    }
+    #days summary {
+      cursor: pointer;
+      padding: 10px 0;
+      font-weight: 560;
+    }
+    td small {
+      font-size: 12.5px;
+    }
+    @media (min-width: 1100px) {
+      .charts text {
+        font-size: 8px;
+      }
+    }
+    .tiles + .charts {
+      margin-top: 6px;
+    }
+    .split th:not(:first-child),
+    #days td:not(:first-child) {
+      padding-left: 12px;
+    }
+    .change {
+      border-top: 1px solid var(--line);
+      padding: 12px 0;
+    }
+    .note-form {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: end;
+      margin: 12px 0;
+    }
+    .note-form label {
+      flex: 1 1 240px;
+    }
+    .note-form input {
+      display: block;
+      width: 100%;
+      height: 44px;
+      margin-top: 5px;
+    }
+    .note-form button {
+      border: 1px solid #a7cdde40;
+      border-radius: 9px;
+      min-height: 44px;
+      padding: 8px 15px;
+      color: var(--pearl);
+    }
+    footer {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-top: 40px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      font-size: 13.5px;
+    }
+    footer :is(button, a) {
+      min-height: 32px;
+      display: inline-flex;
+      align-items: center;
+    }
+    @media (max-width: 840px) {
+      .charts text {
+        font-size: 13.5px;
+      }
+      #capacity,
+      .lower {
+        margin-top: 22px;
+      }
+      nav {
+        width: 100%;
+        justify-content: space-between;
+        order: 3;
+      }
+      nav > * {
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .machine .pair,
+      .machine .pair em {
+        display: block;
+      }
+      .machine {
+        min-height: 0;
+      }
+      #days :is(td, th) {
+        white-space: nowrap;
+      }
+      #days :is(th, td small) {
+        white-space: normal;
+        vertical-align: bottom;
+      }
+      .split {
+        row-gap: 26px;
+      }
+      #days td:first-child {
+        white-space: normal;
+        min-width: 64px;
+      }
+      /* A full rack on a phone: one short line per machine, with its picture beside it. */
+      .runners.many {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+      }
+      .many .machine {
+        display: grid;
+        grid-template-columns: 84px minmax(0, 1fr);
+        gap: 0 12px;
+        align-content: center;
+      }
+      .many .machine > * {
+        grid-column: 2;
+      }
+      .many .machine canvas {
+        grid-column: 1;
+        grid-row: 1 / span 7;
+        width: 84px;
+        align-self: center;
+      }
+      .many .machine .pair {
+        display: flex;
+      }
+      .many .machine .strip,
+      .many .machine .strip + small {
+        display: none;
+      }
+      #jumps:not([hidden]) {
+        display: flex;
+        order: 0;
+        justify-content: flex-start;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      #jumps button {
+        flex: 1 1 auto;
+        justify-content: center;
+        padding: 6px 8px;
+        border: 1px solid var(--line);
+        font-size: 13px;
+      }
+      .ranges {
+        display: flex;
+      }
+      .ranges button {
+        flex: 1;
+        min-height: 44px;
+        text-align: center;
+      }
+      h1 {
+        margin-top: 16px;
+      }
+      #summary h1 {
+        font-size: 28px;
+      }
+      #actions {
+        gap: 8px;
+      }
+      .act {
+        padding: 10px 13px;
+      }
+    }
+  </style>
+  <div class="ins">
+    <main>
+      <header>
+        <div class="brand">
+          <svg
+            viewBox="0 0 32 32"
+            fill="none"
+            stroke="#68e8dc"
+            stroke-width="2.4"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path d="m4 14 11-7 13 8-6 4-8-5" />
+            <path d="m4 20 5-3 8 5 5-3" opacity=".75" />
+            <path d="m9 23.500 6 3.500 5-3" opacity=".5" /></svg
+          ><span>Relay</span>
+        </div>
+        <span class="note" id="who"></span>
+        <nav id="nav" aria-label="Main">
+          <button id="live" aria-pressed="true">Queue</button
+          ><button id="trends" aria-pressed="false">Trends</button>
+        </nav>
+        <span id="fresh" class="teal">Connecting…</span>
+      </header>
+      <p id="alerts" role="alert"></p>
+      <div id="notice"></div>
+      <div id="setup"></div>
+      <div id="view">
+        <div id="summary"><h1>Loading your queue…</h1></div>
+        <p id="spoken" class="sr" role="status"></p>
+        <p id="said" class="sr" role="status"></p>
+        <nav id="jumps" aria-label="On this page"></nav>
+        <div class="board" id="board">
+          <div id="next">
+            <h2 class="sr">What to do next</h2>
+            <div id="actions"></div>
+            <div id="more-actions"></div>
+          </div>
+          <section aria-labelledby="waiting">
+            <div class="line">
+              <h2 id="waiting" tabindex="-1">Waiting for runners</h2>
+              <input
+                id="filter"
+                aria-label="Filter jobs by name, label or repository"
+                type="search"
+                placeholder="Filter jobs"
+              />
+            </div>
+            <div id="queue"></div>
+            <div id="detail"></div>
+            <h2 class="sep" id="busy-now" tabindex="-1">In progress</h2>
+            <div id="running"></div>
+          </section>
+          <section aria-label="Runners and recent activity">
+            <div id="capacity"></div>
+            <div class="lower">
+              <div class="line">
+                <h2>Last hour</h2>
+                <small
+                  ><span class="gold">Waiting jobs</span> &nbsp;
+                  <span class="teal">Busy runners</span></small
+                >
+              </div>
+              <canvas id="history" role="img" aria-label="Loading"></canvas>
+              <p class="note" id="history-text"></p>
+            </div>
+            <div id="insight"></div>
+            <div id="recent"></div>
+          </section>
+        </div>
+        <section id="days" aria-label="Trends" hidden></section>
+      </div>
+      <div id="foot"></div>
+    </main>
+  </div>
+  <!-- config -->
+  <!-- hardware -->
+  <script>
+    // <scene>
+    let c,
+      S = 0.9,
+      AX = 0.47,
+      hits = [],
+      lights = [];
+    const TAU = Math.PI * 2,
+      clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+    const lg2 = (x, y, a, b, st) => {
+      let g = c.createLinearGradient(x, y, a, b);
+      st.forEach((s) => g.addColorStop(s[0], s[1]));
+      return g;
+    };
+    function glow(x, y, rx, ry, col) {
+      c.save();
+      c.translate(x, y);
+      c.scale(rx, ry);
+      let g = c.createRadialGradient(0, 0, 0, 0, 0, 1);
+      g.addColorStop(0, col);
+      g.addColorStop(1, "#0000");
+      c.fillStyle = g;
+      c.fillRect(-1, -1, 2, 2);
+      c.restore();
+    }
+    function poly(p, f, s, w = 0.8, close = true) {
+      c.beginPath();
+      p.forEach((a, i) => (i ? c.lineTo(a[0], a[1]) : c.moveTo(a[0], a[1])));
+      if (close) c.closePath();
+      if (f) {
+        c.fillStyle = f;
+        c.fill();
+      }
+      if (s) {
+        c.strokeStyle = s;
+        c.lineWidth = w;
+        c.stroke();
+      }
+    }
+    const line = (a, b, s, w = 1) => poly([a, b], null, s, w, false);
+    function dot(x, y, r, f) {
+      c.beginPath();
+      c.arc(x, y, r, 0, TAU);
+      c.fillStyle = f;
+      c.fill();
+    }
+    const P = (x, z, h = 0) => [
+      (x * Math.cos(AX) - z * Math.sin(AX)) * S,
+      ((x * Math.sin(AX) + z * Math.cos(AX)) * 0.54 - h) * S,
+    ];
+    function ring(x, z, y, w, d, b = 0) {
+      let X = w / 2,
+        Z = d / 2;
+      return [
+        [-X + b, -Z],
+        [X - b, -Z],
+        [X, -Z + b],
+        [X, Z - b],
+        [X - b, Z],
+        [-X + b, Z],
+        [-X, Z - b],
+        [-X, -Z + b],
+      ].map(([i, j]) => P(x + i, z + j, y));
+    }
+    function walls(x, z, w, d, b, y0, y1, fill, edge, ew = 0.6) {
+      let a = ring(x, z, y1, w, d, b),
+        e = ring(x, z, y0, w, d, b);
+      for (let k = 1; k <= 5; k++)
+        poly(
+          [a[k], a[k + 1], e[k + 1], e[k]],
+          fill(k, a[k], e[k], a[k + 1]),
+          edge,
+          ew,
+        );
+      return [a, e];
+    }
+    function deck(w, d, hot) {
+      let sh = ["", "#4d6c80", "#1d3646", "#567386", "#17303f", "#2a4657"];
+      glow(0, 20 * S, w * 0.95 * S, d * 0.5 * S, "#01040ae0");
+      glow(0, 6 * S, w * 0.95 * S, d * 0.52 * S, hot || "#3ce7e01e");
+      walls(
+        0,
+        0,
+        w + 4,
+        d + 4,
+        5,
+        -13,
+        -6,
+        (k, a, e) =>
+          lg2(0, a[1], 0, e[1], [
+            [0, sh[k]],
+            [1, "#060d16"],
+          ]),
+        "#7ba0b455",
+      );
+      let [a] = walls(
+        0,
+        0,
+        w,
+        d,
+        4,
+        -6,
+        0,
+        (k, a, e) =>
+          lg2(0, a[1], 0, e[1] + 0.01, [
+            [0, sh[k]],
+            [0.5, "#1c3242"],
+            [1, "#0a1521"],
+          ]),
+        "#8db4c755",
+      );
+      poly(
+        a,
+        lg2(a[6][0], a[6][1], a[2][0], a[2][1], [
+          [0, "#3f5e72"],
+          [0.25, "#1d3343"],
+          [0.75, "#12222f"],
+          [1, "#38566a"],
+        ]),
+        "#a5c9d9b0",
+        0.9,
+      );
+      poly(ring(0, 0, 0.2, w - 6, d - 6, 3), "#0f202d", "#7ea5b84d", 0.6);
+      for (let i = 0; i < 4; i++)
+        line(
+          P(-w / 2 + 10 + i * 5, d / 2, -2),
+          P(-w / 2 + 12 + i * 5, d / 2, -2),
+          i ? "#8db4c777" : "#9ffff2",
+          1.3 * S,
+        );
+    }
+    let cx0 = 0,
+      cy0 = 0;
+    function slab(x, h, o) {
+      c.save();
+      c.globalAlpha *= o.dim ? 0.26 : 1;
+      let w = 5.5,
+        d = 30,
+        lift = o.on ? 7 : 0,
+        y0 = 2 + lift,
+        y1 = y0 + h,
+        q = P(x, 0, 1),
+        v = clamp(o.age / 900, 0, 1);
+      if (!o.none)
+        glow(
+          q[0] + 3 * S,
+          q[1] + 2 * S,
+          21 * S,
+          12 * S,
+          o.on ? "#ffc977cc" : "rgba(255,164,66," + (0.2 + 0.32 * v) + ")",
+        );
+      let top = o.on ? "#fff8e4" : v > 0.6 ? "#ffe9c0" : "#ffd08d",
+        mid = o.on ? "#ffcf85" : v > 0.6 ? "#ffb350" : "#dd8f3d",
+        low = v > 0.6 ? "#a8541a" : "#7a4119";
+      let [a, e] = walls(
+        x,
+        0,
+        w,
+        d,
+        0.8,
+        y0,
+        y1,
+        (k, a, e) =>
+          o.none
+            ? k === 2
+              ? "#ff9a8312"
+              : "#ff9a8324"
+            : lg2(0, a[1], 0, e[1], [
+                [0, top],
+                [0.08, mid],
+                [0.6, k === 2 ? low + "e8" : mid],
+                [1, k === 2 ? "#e58d3b" : low],
+              ]),
+        o.none ? "#ff9a83" : "#ffe7bdb8",
+        o.none ? 1.1 : 0.7,
+      );
+      if (!o.none) {
+        for (let j = 1; j < 4; j++) {
+          let u = j / 4;
+          line(
+            [
+              a[2][0] + (a[3][0] - a[2][0]) * u,
+              a[2][1] + (a[3][1] - a[2][1]) * u + 2,
+            ],
+            [
+              e[2][0] + (e[3][0] - e[2][0]) * u,
+              e[2][1] + (e[3][1] - e[2][1]) * u - 1,
+            ],
+            "#fff3d52b",
+            0.7,
+          );
+        }
+      }
+      poly(a, o.none ? "#ff9a8344" : top, o.none ? "#ffc4b4" : "#fffaf0", 0.8);
+      c.restore();
+      hits.push({
+        job: o.id,
+        x: cx0 + q[0],
+        y: cy0 + q[1] - (h / 2 + lift) * S,
+        rx: 8 * S,
+        ry: (h / 2 + 12) * S,
+      });
+    }
+    function drawMachine(el, model, state, waiting = [], o = {}) {
+      el.width = 280;
+      el.height = 226;
+      c = el.getContext("2d");
+      c.scale(2, 2);
+      c.translate(76, 79);
+      lights = [];
+      hits = [];
+      deck(86, 55);
+      machineModel(o.name || "", 7, -3, 76, {
+        ...o,
+        model,
+        k: state === "offline" ? "unknown" : state,
+        fill: o.fill ?? 0.7,
+      });
+      const jobs =
+        typeof waiting === "number"
+          ? Array.from({ length: waiting }, (_, i) => ({ age: 900 - i * 250 }))
+          : waiting;
+      jobs.forEach((j, i) =>
+        slab(-36 + i * 7, 10 + Math.min(42, j.age / 15), j),
+      );
+    }
+    // </scene>
+    // <diagnosis> Generated from lib/diagnosis.js. Do not edit here. Run: npm run sync
+    // Queue diagnosis shared by the live view and the SaaS incident engine.
+    // live.html carries a generated copy. After editing this file run: npm run sync
+    // Text uses `backticks` for labels and commands. Callers escape before showing it as HTML.
+    const count = (n, one, many = one + "s") =>
+      n + " " + (n === 1 ? one : many);
+    function duration(ms) {
+      if (ms == null || !Number.isFinite(ms)) return "—";
+      const s = Math.max(0, Math.floor(ms / 1000));
+      if (s < 60) return s + "s";
+      if (s < 3600) return Math.floor(s / 60) + "m " + (s % 60) + "s";
+      if (s < 86400)
+        return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
+      return Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h";
+    }
+    // Estimates come from past runs, so they are rounded up and never shown to the second.
+    function roughly(ms) {
+      const m = Math.ceil(ms / 60000);
+      if (m <= 1) return "a minute";
+      if (m < 10) return m + " minutes";
+      if (m <= 90) return Math.ceil(m / 5) * 5 + " minutes";
+      return Math.ceil(m / 30) / 2 + " hours";
+    }
+    const ordinal = (n) =>
+      n +
+      (n % 100 > 10 && n % 100 < 14
+        ? "th"
+        : ["th", "st", "nd", "rd"][n % 10] || "th");
+    const listed = (names, max = 3) => {
+      const head = names.slice(0, max),
+        more = names.length - head.length;
+      if (more) head.push(more + " more");
+      return head.length < 2
+        ? head.join("")
+        : head.slice(0, -1).join(", ") + " and " + head.at(-1);
+    };
+    const online = (r) => r.status === "online";
+    // A name is only unique within one account and repository, so a name alone never identifies a runner.
+    const runnerKey = (r) =>
+      [r.source, r.repo, r.name].filter(Boolean).join("|");
+    const called = (r, all) =>
+      all.some((x) => x.name === r.name && runnerKey(x) !== runnerKey(r))
+        ? r.name + " (" + (r.repo || r.source) + ")"
+        : r.name;
+    const has = (r, label) =>
+      r.labels.some((x) => x.toLowerCase() === label.toLowerCase());
+    // A repository runner serves only its own repository; an organisation runner serves its owner.
+    const reaches = (j, r) =>
+      (!r.repo || r.repo === j.repo) && (!r.source || r.source === j.source);
+    const fit = (j, r) => reaches(j, r) && j.labels.every((l) => has(r, l));
+    // The registration that ran a job. If two could have, only GitHub's own runner number can settle it.
+    function hostOf(j, runners) {
+      if (!j.runner) return undefined;
+      const found = runners.filter((r) => r.name === j.runner && reaches(j, r));
+      return found.length < 2
+        ? found[0]
+        : found.find((r) => r.host && r.host === j.host);
+    }
+    const poolOf = (j) =>
+      [
+        ...new Set(
+          j.labels
+            .map((l) => l.toLowerCase())
+            .filter((l) => l !== "self-hosted")
+            .sort(),
+        ),
+      ].join(" + ") || "any self-hosted";
+    // Every GitHub runner has self-hosted, so naming it only hides the label that matters.
+    const quoted = (labels) => {
+      const own = labels.filter((l) => l.toLowerCase() !== "self-hosted");
+      return listed(
+        (own.length ? own : labels).map((l) => "`" + l + "`"),
+        6,
+      );
+    };
+
+    // Oldest first, one job per runner, even when label pools overlap.
+    function assign(jobs, runners) {
+      const held = new Map();
+      const take = (j, seen) => {
+        for (const r of runners) {
+          if (seen.has(r) || !fit(j, r)) continue;
+          seen.add(r);
+          if (!held.has(r) || take(held.get(r), seen)) {
+            held.set(r, j);
+            return true;
+          }
+        }
+        return false;
+      };
+      for (const j of jobs) take(j, new Set());
+      return held;
+    }
+    function restart(r) {
+      return has(r, "macos")
+        ? "./svc.sh start"
+        : has(r, "windows")
+          ? 'Start-Service "actions.runner.*"'
+          : "sudo ./svc.sh start";
+    }
+    const grace = 180000;
+    // What can hold a job back from an idle runner. Runner groups exist only for runners shared by an organisation.
+    const access = (r) =>
+      r.repo
+        ? "check that its service is still listening for " +
+          r.repo +
+          " (its log is in the runner’s `_diag` folder)"
+        : "check in GitHub that the runner group allows this repository";
+    // How to get an idle runner to take jobs again, whatever it is that stops it.
+    const wake = (r) =>
+      "check that its service is still listening (its log is in the runner’s `_diag` folder)" +
+      (r.repo ? "" : ", and in GitHub that its runner group allows these jobs");
+    const refusal = (names, jobs, max = 4) =>
+      listed(names, max) +
+      (names.length === 1 ? " is idle but has" : " are idle but have") +
+      " not taken " +
+      (jobs === 1 ? "this job" : jobs + " jobs");
+    // How long this runner has been free while the job waited, once that is long enough to mean something.
+    // Without a start time, readings can still show that a runner was never busy.
+    function passedOver(j, r, d, at) {
+      if (r.since) {
+        const free = at - Math.max(r.since, j.created);
+        return free > grace ? { free } : null;
+      }
+      const [worked, readings] = d.totals?.[runnerKey(r)] || [];
+      return at - j.created > grace && worked === 0 && readings >= 3
+        ? { free: null }
+        : null;
+    }
+    // Runners that sit idle while a job they could run waits. They are not spare capacity, and nothing is
+    // gained by adding more runners beside them.
+    const notTaking = (d, at) =>
+      new Set(
+        d.runners.filter(
+          (r) =>
+            online(r) &&
+            !r.busy &&
+            d.queued.some((j) => fit(j, r) && passedOver(j, r, d, at)),
+        ),
+      );
+
+    // Why one waiting job has not started, and what would change that.
+    function explain(j, d, at, slots, deaf = notTaking(d, at)) {
+      const wait = at - j.created,
+        matches = d.runners.filter((r) => fit(j, r)),
+        up = matches.filter(online),
+        idle = up.filter((r) => !r.busy),
+        down = matches.filter((r) => !online(r)),
+        known = [...d.runners, ...(d.gone || [])],
+        name = (list) => listed(list.map((r) => called(r, known))),
+        near = d.runners.filter((r) => reaches(j, r)),
+        // Where a problem applies: one repository if its runners are registered there, otherwise the account.
+        scope = near.some((r) => r.repo) ? j.repo : j.source || "";
+      if (!matches.length) {
+        const absent = j.labels.filter((l) => !near.some((r) => has(r, l))),
+          // Another repository's runner has the label, so "no runner has it" would be wrong.
+          apart = d.runners.some(
+            (r) => !reaches(j, r) && absent.some((l) => has(r, l)),
+          ),
+          lost = (d.gone || []).find((r) => fit(j, r)),
+          elsewhere = d.runners.find(
+            (r) => !reaches(j, r) && j.labels.every((l) => has(r, l)),
+          );
+        const best = near
+          .map((r) => [r, j.labels.filter((l) => !has(r, l))])
+          .sort((a, b) => a[1].length - b[1].length)[0];
+        const base = { kind: "unmatched", blocked: true, wait, scope, runners: [] };
+        if (lost)
+          return {
+            ...base,
+            lost,
+            group: "gone:" + runnerKey(lost),
+            title: called(lost, known) + " is no longer registered",
+            why:
+              "It was the runner for " +
+              quoted(j.labels) +
+              ". GitHub stopped listing it, so nothing can take this job.",
+            todo:
+              "Register " +
+              lost.name +
+              " again, or move the job to labels a current runner has.",
+          };
+        if (elsewhere)
+          return {
+            ...base,
+            group: "scope:" + j.repo,
+            title: "No runner serves " + j.repo,
+            why:
+              elsewhere.name +
+              " has the right labels but is registered to " +
+              (elsewhere.repo || elsewhere.source) +
+              " only.",
+            todo:
+              "Register a runner for " +
+              j.repo +
+              ". The same machine can serve both: give each registration its own folder." +
+              (d.runners.some((r) => !r.repo && r.source === j.source)
+                ? " Or put these labels on an organisation runner."
+                : ""),
+          };
+        if (absent.length)
+          return {
+            ...base,
+            group:
+              "label:" +
+              (apart ? j.repo : j.source || "") +
+              ":" +
+              [...absent]
+                .map((l) => l.toLowerCase())
+                .sort()
+                .join(),
+            title:
+              "No runner " +
+              (apart ? "for " + j.repo + " " : "") +
+              "has " +
+              quoted(absent),
+            why: best
+              ? "This job will wait until one does. Closest is " +
+                called(best[0], known) +
+                ", which has everything else" +
+                (best[1].length > absent.length
+                  ? " except " + quoted(best[1].filter((l) => !absent.includes(l)))
+                  : "") +
+                "."
+              : "No runners are registered for it.",
+            todo: best
+              ? "Add " +
+                quoted(absent) +
+                " to a runner that can do this work, or remove it from `runs-on`."
+              : "Register a runner with " + quoted(j.labels) + ".",
+          };
+        return {
+          ...base,
+          group: "combo:" + scope + ":" + poolOf(j),
+          title: "No single runner has " + quoted(j.labels),
+          why:
+            "Each label exists, but on different runners. " +
+            (best
+              ? called(best[0], known) +
+                " is closest and lacks " +
+                quoted(best[1]) +
+                "."
+              : ""),
+          todo: "Put the labels on one runner, or split the job.",
+        };
+      }
+      if (!up.length)
+        return {
+          kind: "offline",
+          blocked: true,
+          wait,
+          scope,
+          runners: down.map(runnerKey),
+          group: "offline:" + down.map(runnerKey).sort().join(),
+          title:
+            name(down) +
+            (down.length === 1
+              ? " is offline and is the only match"
+              : " are offline. Nothing else matches"),
+          why: "Only " + name(down) + " can run " + quoted(j.labels) + ".",
+          todo:
+            "Wake " +
+            (down.length === 1 ? "the machine" : "one of them") +
+            ", then start its service from the runner folder:",
+          command: restart(down[0]),
+        };
+      const stuck = idle.filter((r) => deaf.has(r)),
+        // Runners that are working, or have been free too briefly to say.
+        able = up.filter((r) => !deaf.has(r)),
+        slot = [...slots].find(([, x]) => x === j)?.[0],
+        // Behind older jobs that the same idle runners have not taken, this one waits for the same reason.
+        behind = !slot && idle.length > 0 && !able.length,
+        host =
+          slot ||
+          (behind && (stuck.find((r) => passedOver(j, r, d, at)) || stuck[0]));
+      if (host) {
+        const hostName = called(host, known),
+          passed = passedOver(j, host, d, at),
+          others = stuck.filter((r) => r !== host && passedOver(j, r, d, at));
+        if (passed) {
+          const names = behind
+            ? [host, ...others].map((r) => called(r, known))
+            : [hostName];
+          return {
+            kind: "undispatched",
+            // With a working runner beside it the job is only in line. The idle runner is still a problem.
+            blocked: !able.length,
+            ...(able.length && { queue: inLine() }),
+            wait,
+            scope,
+            runners: idle.map(runnerKey),
+            // The one runner this job was matched to, so several held jobs can each name their own.
+            slot: runnerKey(host),
+            slotName: hostName,
+            names,
+            own: !!host.repo,
+            free: passed.free,
+            group: "undispatched:" + scope + ":" + poolOf(j),
+            title: refusal(names, 1),
+            why:
+              "The labels match and " +
+              hostName +
+              (passed.free == null
+                ? " was not busy in any reading from the last day. GitHub may be holding the job back."
+                : " has been free for " +
+                  duration(passed.free) +
+                  ". GitHub may be holding the job back, or the runner may have stopped listening.") +
+              (others.length
+                ? " " +
+                  name(others) +
+                  (others.length === 1 ? " has" : " have") +
+                  " not taken it either."
+                : "") +
+              (able.length
+                ? " " + name(able) + " can still take it when free."
+                : ""),
+            todo: host.repo
+              ? "On the machine, " +
+                access(host) +
+                ". Then check in GitHub for a required approval or a concurrency limit."
+              : "In GitHub, check that the runner group allows this repository, then check approvals and concurrency limits.",
+          };
+        }
+        const soon = host.since || wait <= grace;
+        return {
+          kind: "ready",
+          blocked: false,
+          wait,
+          scope,
+          runners: idle.map(runnerKey),
+          group: "ready:" + runnerKey(host),
+          title: hostName + " is idle and can take this",
+          why: !soon
+            ? "It has already waited " +
+              duration(wait) +
+              ", and Relay can’t tell how long " +
+              hostName +
+              " has been free."
+            : deaf.has(host)
+              ? hostName +
+                " has not taken an older job, so this one may be held back too."
+              : "It should start shortly. If it does not, " + access(host) + ".",
+          todo: soon ? "" : "If it does not start soon, " + access(host) + ".",
+        };
+      }
+      return inLine();
+
+      // Waiting for a slot. More capacity is only worth suggesting when no matching runner sits idle.
+      function inLine() {
+        const left = up
+            .map((r) => d.running.find((x) => hostOf(x, d.runners) === r))
+            .filter((x) => x?.p95)
+            .map((x) => x.p95 - (at - x.start)),
+          next = left.filter((ms) => ms > 0).sort((a, b) => a - b)[0],
+          busy = up.filter((r) => r.busy),
+          full = (list) =>
+            list.length > 2
+              ? list.length + " matching runners are busy"
+              : name(list) + (list.length === 1 ? " is busy" : " are both busy"),
+          // Every idle match has been passing jobs over, so the line moves only as fast as the others.
+          short = stuck.length > 0 && stuck.length === idle.length,
+          is = stuck.length === 1 ? " is" : " are";
+        return {
+          kind: "busy",
+          blocked: false,
+          wait,
+          scope,
+          runners: up.map(runnerKey),
+          pool: up.length > 1 ? "these runners" : name(up),
+          group: "busy:" + up.map(runnerKey).sort().join(),
+          title: short
+            ? (busy.length ? full(busy) + ", and " : "") +
+              name(stuck) +
+              is +
+              " not taking jobs"
+            : idle.length
+              ? "More jobs than free runners"
+              : (up.length > 2 ? "All " : "") + full(up),
+          why:
+            (idle.length && !short
+              ? "Older jobs match the idle " +
+                (idle.length === 1 ? "runner" : "runners") +
+                " too, and may take " +
+                (idle.length === 1 ? "it" : "them") +
+                " first."
+              : next
+                ? "The next slot usually opens within " + roughly(next) + "."
+                : left.length
+                  ? "The job ahead has already run past its usual time."
+                  : "There is not enough history to say when a slot opens.") +
+            (down.length
+              ? " " +
+                name(down) +
+                " also " +
+                (down.length === 1 ? "matches but is" : "match but are") +
+                " offline."
+              : ""),
+          todo: stuck.length
+            ? "Get " +
+              name(stuck) +
+              " taking jobs again before you add a runner: " +
+              wake(stuck[0]) +
+              "." +
+              (down.length ? " Then bring " + name(down) + " back:" : "")
+            : down.length
+              ? "Bring " + name(down) + " back to clear this faster:"
+              : idle.length
+                ? "Nothing to add yet. An idle runner should take an older job within a few minutes."
+                : "Wait, or add another runner with " + quoted(j.labels) + ".",
+          command: down.length ? restart(down[0]) : "",
+        };
+      }
+    }
+
+    // Age order among jobs that want the same runners. GitHub does not promise to follow it, so this is never a start time.
+    function rankInLine(causes) {
+      // Jobs that match the same runners share a pool, so a long queue is counted by pool and not job by job.
+      const pools = new Map();
+      // A job that an idle runner passed over is still in line for the runners that work.
+      const open = causes.filter(
+        (x) => ["busy", "ready"].includes(x.kind) || x.queue,
+      );
+      for (const x of open) {
+        const { runners } = x.queue || x,
+          id = [...runners].sort().join("\n");
+        if (!pools.has(id))
+          pools.set(id, { runners: new Set(runners), all: 0, older: 0 });
+        x.line = pools.get(id);
+        x.line.all++;
+      }
+      for (const p of pools.values())
+        p.rivals = [...pools.values()].filter((o) =>
+          [...o.runners].some((r) => p.runners.has(r)),
+        );
+      for (const x of open) {
+        const total = x.line.rivals.reduce((n, p) => n + p.all, 0),
+          n = x.line.rivals.reduce((n, p) => n + p.older, 0) + 1;
+        x.line.older++;
+        delete x.line;
+        if (x.kind === "ready" || total < 2) continue;
+        x.rank = ordinal(n) + " of " + total;
+        x.place =
+          ordinal(n) +
+          " in line by age, of " +
+          total +
+          " waiting for " +
+          (x.queue || x).pool +
+          ". GitHub may give the next slot to any of them, so Relay can’t say when this one starts.";
+      }
+    }
+
+    // An empty queue is only good news if the next job has somewhere to run.
+    function readiness(d) {
+      const up = d.runners.filter(online),
+        down = d.runners.filter((r) => r.status === "offline"),
+        name = (r) => called(r, d.runners);
+      if (!d.runners.length)
+        return {
+          state: "none",
+          verdict: "No runners are registered.",
+          hint: "Relay can’t see a self-hosted runner here, so a job that asks for one would wait.",
+        };
+      if (!up.length)
+        return {
+          state: "dark",
+          verdict: "No runner is online.",
+          hint: down.length
+            ? "The next job will wait until " +
+              (down.length > 1 ? "a matching runner" : name(down[0])) +
+              " is back."
+            : "",
+          command: down.length === 1 ? restart(down[0]) : "",
+        };
+      const covers = (o, r) =>
+        (!o.repo || o.repo === r.repo) &&
+        (o.source || "") === (r.source || "") &&
+        r.labels.every((l) => has(o, l));
+      const gaps = down.filter((r) => !up.some((o) => covers(o, r)));
+      if (gaps.length) {
+        const r = gaps[0],
+          near = up.filter(
+            (o) =>
+              (o.source || "") === (r.source || "") &&
+              (!o.repo || o.repo === r.repo),
+          ),
+          only = r.labels.filter((l) => !near.some((o) => has(o, l)));
+        return {
+          state: "exposed",
+          verdict:
+            listed(gaps.map(name), 2) +
+            (gaps.length > 1 ? " are" : " is") +
+            " offline.",
+          hint:
+            "Jobs " +
+            (r.repo && !near.length
+              ? "in " + r.repo
+              : "that need " + quoted(only.length ? only : r.labels)) +
+            " would wait until " +
+            name(r) +
+            " is back.",
+          command: restart(r),
+        };
+      }
+      if (up.every((r) => r.busy))
+        return {
+          state: "full",
+          verdict: "Every online runner is busy.",
+          hint: "The next job will wait for a slot.",
+        };
+      return { state: "clear", verdict: "Keeping up.", hint: "" };
+    }
+
+    // A running job that has probably stopped making progress.
+    function stalled(j, d, at, limit = 7200000) {
+      const r = hostOf(j, d.runners),
+        ran = at - j.start,
+        name = r && called(r, d.runners);
+      if (r && !online(r))
+        return {
+          kind: "lost",
+          group: "lost:" + j.id,
+          runners: [runnerKey(r)],
+          cost: at - (r.since || j.start),
+          title: name + " went offline while running " + j.name,
+          why: "GitHub still lists the job as running on it.",
+          todo:
+            "Wake " +
+            name +
+            ". If the job does not resume, cancel it in GitHub and re-run.",
+          command: restart(r),
+        };
+      if (j.p95 ? ran > j.p95 * 1.5 && ran - j.p95 > 300000 : ran > limit)
+        return {
+          kind: "slow",
+          group: "slow:" + j.id,
+          cost: ran - (j.p95 || limit),
+          title: j.name + " is running far longer than usual",
+          why:
+            duration(ran) +
+            " so far. " +
+            (j.p95
+              ? "19 of 20 past runs finished within " + duration(j.p95) + "."
+              : "There is not enough history yet to know its usual time.") +
+            (j.step ? " Current step: " + j.step + "." : "") +
+            " It may still be working.",
+          todo: "Open the log. If the output has stopped, cancel and re-run.",
+        };
+      return null;
+    }
+
+    // The whole queue in one verdict, with the next actions in order of consequence.
+    function diagnose(d, at, limit = 900000, stallLimit) {
+      const slots = assign(
+          d.queued,
+          d.runners.filter((r) => online(r) && !r.busy),
+        ),
+        deaf = notTaking(d, at),
+        causes = new Map(
+          d.queued.map((j) => [j.id, explain(j, d, at, slots, deaf)]),
+        ),
+        groups = new Map();
+      rankInLine([...causes.values()]);
+      const add = (x, j, oldest) => {
+        const g = groups.get(x.group),
+          cost = x.cost ?? oldest;
+        if (g) {
+          g.jobs.push(j);
+          if (x.names) g.names = [...new Set([...g.names, ...x.names])];
+          g.oldest = Math.max(g.oldest, oldest);
+          g.cost += cost;
+        } else groups.set(x.group, { ...x, jobs: [j], oldest, cost });
+      };
+      for (const j of d.queued) add(causes.get(j.id), j, at - j.created);
+      for (const j of d.running) {
+        const x = stalled(j, d, at, stallLimit);
+        if (x) add(x, j, at - j.start);
+      }
+      // One card speaks for every job in it, so it names every runner and repository involved.
+      for (const g of groups.values())
+        if (g.kind === "undispatched" && g.jobs.length > 1) {
+          g.title = refusal(g.names.sort(), g.jobs.length);
+          g.todo = g.todo.replace(
+            "this repository",
+            listed([...new Set(g.jobs.map((j) => j.repo))], 6),
+          );
+        }
+      // Biggest cost first: job count times age. What never clears by itself counts five times a queue that is moving.
+      const weight = { slow: 1, busy: 1, ready: 0.2 },
+        actions = [...groups.values()].sort(
+          (a, b) => b.cost * (weight[b.kind] ?? 5) - a.cost * (weight[a.kind] ?? 5),
+        );
+      const all = [...causes.values()],
+        blocked = all.filter((x) => x.blocked).length,
+        queued = all.filter((x) => x.kind === "busy" || x.queue),
+        e = d.events,
+        delta = e.arrivals - e.starts - e.cancellations,
+        longest = Math.max(0, ...queued.map((x) => x.wait)),
+        behind =
+          queued.length > 0 &&
+          (longest > limit || (delta > 0 && queued.length > 1 && longest > grace)),
+        oldest = d.queued.length
+          ? at - Math.min(...d.queued.map((j) => j.created))
+          : 0;
+      const flow =
+        count(e.arrivals, "job") +
+        " arrived and " +
+        e.starts +
+        " started in the last 10 minutes" +
+        (e.cancellations
+          ? ", " + e.cancellations + " cancelled before starting"
+          : "") +
+        ".";
+      const idle = all.length ? null : readiness(d);
+      const state = blocked
+        ? "blocked"
+        : behind
+          ? "behind"
+          : queued.length
+            ? "busy"
+            : all.length
+              ? "ready"
+              : idle.state;
+      const verdict =
+        idle?.verdict ||
+        {
+          blocked:
+            (blocked < all.length
+              ? blocked + " can’t start"
+              : blocked === 1
+                ? "It can’t start"
+                : "None can start") +
+            (behind
+              ? ", " +
+                queued.length +
+                (queued.length === 1 ? " is" : " are") +
+                " falling behind"
+              : "") +
+            ".",
+          behind: "Not keeping up.",
+          busy: "Runners busy, not falling behind.",
+          ready: "A runner is free.",
+        }[state];
+      return {
+        state,
+        verdict,
+        hint: idle?.hint || "",
+        command: idle?.command || "",
+        flow,
+        causes,
+        // Runners that sit idle while jobs they could run wait.
+        deaf,
+        actions,
+        blocked,
+        behind,
+        oldest,
+        delta,
+      };
+    }
+    // </diagnosis>
+
+    // The private view has no RELAY settings beyond its organisation. A household view brings its own.
+    const app = window.RELAY || {},
+      saas = !!app.nav;
+    document.documentElement.classList.toggle("house", saas);
+    const $ = (id) => document.getElementById(id),
+      detail = $("detail"),
+      esc = (s) =>
+        String(s ?? "").replace(
+          /[&<>"']/g,
+          (c) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            })[c],
+        ),
+      ticks = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
+    let data,
+      past,
+      selection = "",
+      host = "",
+      opener = "",
+      skew = 0;
+    const time = () => Date.now() + skew;
+    const clock = (t) => {
+      const same =
+        new Date(t).toDateString() === new Date(time()).toDateString();
+      return new Date(t).toLocaleString(undefined, {
+        hour: "2-digit",
+        minute: "2-digit",
+        ...(!same && { day: "numeric", month: "short" }),
+      });
+    };
+    const zone = () =>
+      new Date()
+        .toLocaleTimeString("en-AU", { timeZoneName: "short" })
+        .split(" ")
+        .at(-1);
+    const dated = (t) =>
+      new Date(t).toLocaleDateString(undefined, {
+        day: "numeric",
+        month: "short",
+      });
+    const repoName = (r) => (app.org ? app.org + "/" + r : r);
+    const outcome = (j) =>
+      !j.start && j.end
+        ? [
+            j.result === "cancelled"
+              ? "Cancelled before starting"
+              : "Ended before starting",
+            j.end - j.created > 120000 ? "coral" : "haze",
+          ]
+        : {
+            success: ["Succeeded", "teal"],
+            failure: ["Failed", "coral"],
+            timed_out: ["Timed out", "coral"],
+            cancelled: ["Cancelled", "haze"],
+          }[j.result] || [j.result || "Finished", "haze"];
+    const modelFor = (r) =>
+      r.model ||
+      privateMachines[r.name.toLowerCase().split("-")[0]]?.[0] ||
+      (/imac/i.test(r.name)
+        ? "desktop"
+        : r.labels.some((l) => l.toLowerCase() === "macos")
+          ? "laptop-13"
+          : /mini|nuc|pi\b/i.test(r.name) ||
+              r.labels.some((l) => l.toLowerCase() === "arm64")
+            ? "mini"
+            : "tower");
+    const word = (r) =>
+      r.status === "unknown"
+        ? "Unknown"
+        : !online(r)
+          ? "Offline"
+          : r.busy
+            ? "Busy"
+            : "Idle";
+    const tone = (r) =>
+      r.status === "unknown" ? "haze" : online(r) ? "teal" : "coral";
+
+    function graph(d) {
+      const samples = d.samples.filter(
+        (s) => s[0] > d.observed - 3600000 && s[0] <= d.observed,
+      );
+      const el = $("history"),
+        w = el.clientWidth,
+        h = 132;
+      const known = samples.filter((s) => s[1] != null);
+      const text = known.length
+        ? (Math.min(...known.map((s) => s[1])) ===
+          Math.max(...known.map((s) => s[1]))
+            ? "Waiting jobs stayed at " + known[0][1]
+            : "Waiting jobs went from " +
+              known[0][1] +
+              " to " +
+              known.at(-1)[1] +
+              ", peaking at " +
+              Math.max(...known.map((s) => s[1]))) +
+          ". " +
+          (Math.min(...samples.map((s) => s[2])) ===
+          Math.max(...samples.map((s) => s[2]))
+            ? "Busy runners stayed at " + samples[0][2]
+            : "Busy runners ranged from " +
+              Math.min(...samples.map((s) => s[2])) +
+              " to " +
+              Math.max(...samples.map((s) => s[2]))) +
+          "."
+        : "No complete readings in the last hour.";
+      el.setAttribute("aria-label", text);
+      $("history-text").textContent = text;
+      if (!w) return;
+      el.width = w * 2;
+      el.height = h * 2;
+      const g = el.getContext("2d");
+      g.scale(2, 2);
+      const start = d.observed - 3600000,
+        max = Math.max(4, ...samples.flatMap((s) => s.slice(1, 3))),
+        X = (t) => 24 + ((w - 50) * (t - start)) / 3600000,
+        Y = (v) => 106 - (90 * v) / max;
+      g.fillStyle = "#aac1cc";
+      g.font = "12px system-ui";
+      for (let v of [0, Math.round(max / 2), max]) {
+        g.fillText(v, 1, Y(v) + 4);
+        g.fillRect(24, Y(v), w - 50, 0.23);
+      }
+      const hour = (t) =>
+        new Date(t).toLocaleTimeString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        });
+      for (let k = 0; k <= 4; k += w < 420 ? 2 : 1) {
+        let t = start + 900000 * k;
+        g.fillText(hour(t), X(t) - 16, 127);
+      }
+      for (let k of [2, 1]) {
+        g.strokeStyle = g.fillStyle = k === 1 ? "#ffc277" : "#68e8dc";
+        g.lineWidth = 2;
+        let prev;
+        for (let s of samples) {
+          if (s[k] == null) {
+            prev = null;
+            continue;
+          }
+          let x = X(s[0]),
+            y = Y(s[k]);
+          if (prev && s[0] - prev[0] < 180000) {
+            g.beginPath();
+            g.moveTo(X(prev[0]), Y(prev[k]));
+            g.lineTo(x, Y(prev[k]));
+            g.lineTo(x, y);
+            g.stroke();
+          }
+          g.fillRect(x - 1.5, y - 1.5, 3, 3);
+          prev = s;
+        }
+      }
+    }
+
+    // A new household has nothing to show yet. Say what to do instead of drawing an empty dashboard.
+    function first(d) {
+      $("view").hidden = !past && !d.observed;
+      $("fresh").textContent = "No reading yet";
+      $("fresh").className = "haze";
+      $("alerts").textContent = $("summary").textContent = "";
+      $("setup").innerHTML =
+        '<div class="setup"><h1>' +
+        (saas ? "No machine is connected." : "Waiting for the first reading.") +
+        "</h1>" +
+        (saas
+          ? "<p>Relay needs a collector on one of your machines to see your queue. Your earlier history is still in Trends.</p>" +
+            '<a class="cta" href="/connect">Connect a machine</a>'
+          : "<p>The collector has not sent a snapshot in the last hour, or it has not been started. Your sign-in is fine.</p><p>On the Mac that runs the collector, open the Relay folder and run <code>node collector/poll.mjs</code>. It prints what went wrong, or sends a reading. This page updates by itself.</p>") +
+        "</div>";
+    }
+
+    // Updates what changed and leaves the rest alone, so focus, selected text, scroll and open sections survive a refresh.
+    function morph(el, html) {
+      const t = document.createElement("template");
+      t.innerHTML = html;
+      reconcile(el, t.content);
+    }
+    function reconcile(el, next) {
+      // The open detail travels between lists and is updated on its own.
+      const old = [...el.childNodes].filter((n) => n !== detail),
+        keyed = new Map(
+          old.filter((n) => n.dataset?.key).map((n) => [n.dataset.key, n]),
+        ),
+        spare = old.filter((n) => !n.dataset?.key),
+        used = new Set(),
+        plan = [...next.childNodes].map((n) => {
+          const key = n.dataset?.key,
+            match = key
+              ? keyed.get(key)
+              : spare.find((o) => !used.has(o) && o.nodeName === n.nodeName);
+          if (!match || used.has(match) || match.nodeName !== n.nodeName)
+            return document.importNode(n, true);
+          used.add(match);
+          return [match, n];
+        });
+      for (const o of old) if (!used.has(o)) o.remove();
+      let at = el.firstChild;
+      const skip = () => {
+        if (at === detail) at = at.nextSibling;
+      };
+      for (const step of plan) {
+        const node = Array.isArray(step) ? step[0] : step;
+        skip();
+        if (node === at) at = at.nextSibling;
+        else el.insertBefore(node, at);
+        if (node === step) continue;
+        const n = step[1];
+        if (node.nodeType !== 1) {
+          if (node.data !== n.data) node.data = n.data;
+          continue;
+        }
+        for (const a of [...node.attributes])
+          if (!n.hasAttribute(a.name) && a.name !== "open")
+            node.removeAttribute(a.name);
+        for (const a of n.attributes)
+          if (node.getAttribute(a.name) !== a.value)
+            node.setAttribute(a.name, a.value);
+        if (!("own" in node.dataset)) reconcile(node, n);
+      }
+    }
+    function stable(work) {
+      const s = getSelection(),
+        had = s.rangeCount && !s.isCollapsed,
+        was = [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset],
+        focus = document.activeElement,
+        key = focus?.dataset?.key;
+      work();
+      const fits = (n, i) => Math.min(i, n.data?.length ?? n.childNodes.length);
+      if (
+        had &&
+        was[0].isConnected &&
+        was[2].isConnected &&
+        (s.anchorNode !== was[0] ||
+          s.anchorOffset !== was[1] ||
+          s.focusNode !== was[2] ||
+          s.focusOffset !== was[3])
+      )
+        s.setBaseAndExtent(
+          was[0],
+          fits(was[0], was[1]),
+          was[2],
+          fits(was[2], was[3]),
+        );
+      if (focus && document.activeElement !== focus && key) {
+        refocus(key);
+        // What had focus is gone, for example a job that has finished. Stay in the same part of the page.
+        if (document.activeElement === document.body)
+          $("waiting").focus({ preventScroll: true });
+      }
+    }
+
+    // Long lists open with the first few. The oldest and worst are always first.
+    const opened = new Set();
+    // Hiding one or two rows behind a button costs more than showing them.
+    const slack = (n) => n + 2;
+    const few = (name, list, n) =>
+      opened.has(name) || list.length <= slack(n) ? list : list.slice(0, n);
+    const more = (name, total, n, what) =>
+      total > slack(n)
+        ? '<button class="soft more" data-more="' +
+          name +
+          '" data-key="more-' +
+          name +
+          '" aria-expanded="' +
+          opened.has(name) +
+          '">' +
+          (opened.has(name)
+            ? "Show the first " + n
+            : "Show all " + total + " " + what) +
+          "</button>"
+        : "";
+    const command = (s, key) =>
+      s
+        ? ' <span class="cmd"><code>' +
+          esc(s) +
+          '</code><button data-copy data-key="copy-' +
+          esc(key) +
+          '">Copy<span class="sr"> command</span></button></span>'
+        : "";
+
+    const render = () => data?.observed && stable(draw);
+    function draw() {
+      const d = data;
+      $("setup").innerHTML = "";
+      $("view").hidden = false;
+      const lag = time() - d.observed,
+        stale = lag > 180000 || !!d.paused,
+        at = stale ? d.observed : time(),
+        free = d.runners.filter((r) => online(r) && !r.busy),
+        busy = d.runners.filter((r) => online(r) && r.busy),
+        unknown = d.runners.filter((r) => r.status === "unknown").length;
+      const q = d.queued,
+        partial = d.incomplete || d.sourceErrors > 0,
+        diag = diagnose(d, at, d.limit, d.stall),
+        work = new Map(d.running.map((j) => [hostOf(j, d.runners), j])),
+        accounts = new Set(d.runners.map((r) => r.source)).size,
+        belongs = (r) => r.repo || (accounts > 1 ? r.source : ""),
+        chosen = [...q, ...d.running, ...d.recent].find(
+          (j) => String(j.id) === selection,
+        );
+      const offline = d.runners.length - busy.length - free.length - unknown;
+      $("fresh").textContent =
+        (d.paused ? "Last reading " : stale ? "Out of date · " : "Updated ") +
+        duration(lag) +
+        " ago";
+      $("fresh").className = stale ? "coral" : "teal";
+      const counts = q.length
+        ? (partial ? "At least " : "") +
+          q.length +
+          (stale ? (q.length === 1 ? " was" : " were") : "") +
+          " waiting, oldest " +
+          duration(diag.oldest) +
+          "."
+        : partial
+          ? "None seen waiting."
+          : d.coverage
+            ? stale
+              ? "Nothing was waiting."
+              : "Nothing waiting."
+            : "";
+      // An unfinished or old reading can support "this is stuck". It can never support "all is well".
+      const bad = diag.blocked || (diag.state === "dark" && d.listed),
+        known = !stale && (bad || (!partial && !!d.coverage));
+      const verdict = d.paused
+        ? "Collection is off."
+        : stale
+          ? "This was " + duration(lag) + " ago."
+          : known
+            ? diag.verdict
+            : "The check is incomplete.";
+      const mood =
+        stale ||
+        bad ||
+        diag.state === "behind" ||
+        (known && diag.state === "dark")
+          ? "coral"
+          : !known || diag.state !== "clear"
+            ? "gold"
+            : "teal";
+      morph(
+        $("summary"),
+        "<h1>" +
+          counts +
+          ' <span class="' +
+          mood +
+          '">' +
+          esc(verdict) +
+          "</span></h1>" +
+          (known && diag.hint
+            ? '<p class="hint">' +
+              ticks(diag.hint) +
+              (diag.command
+                ? " Start its service from the runner folder:" +
+                  command(diag.command, "hint")
+                : "") +
+              (diag.state === "none"
+                ? saas
+                  ? ' <a class="teal" data-key="setup" href="/connect">Check the setup steps</a>. Runners registered to single repositories need <code>--repos</code>.'
+                  : ' <a class="teal" data-key="setup" target="_blank" rel="noreferrer" href="https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners">How to add a runner ↗</a>'
+                : "") +
+              "</p>"
+            : "") +
+          '<p><b><span class="teal">' +
+          busy.length +
+          " busy, " +
+          free.length +
+          " idle</span>" +
+          (offline
+            ? ', <span class="coral">' + offline + " offline</span>"
+            : "") +
+          (unknown ? ", " + unknown + " unknown" : "") +
+          ".</b> " +
+          (stale
+            ? diag.flow
+                .replace("in the last", "in the")
+                .replace("minutes", "minutes before that")
+            : diag.flow) +
+          "</p>" +
+          (stale
+            ? "<p>" +
+              (d.paused
+                ? "Collection stopped when the plan ended."
+                : "No newer reading has arrived, so the queue may have changed. Check the collector" +
+                  (saas
+                    ? ' in <a class="teal" href="/settings">Settings</a>.'
+                    : " on the Mac that runs it.")) +
+              "</p>"
+            : partial || d.coverage < d.total
+              ? '<p class="note">' +
+                d.coverage +
+                " of " +
+                count(d.total, "repository", "repositories") +
+                " checked in the last 3 minutes. " +
+                (partial
+                  ? (d.sourceErrors
+                      ? count(d.sourceErrors, "check") + " failed. "
+                      : "") + "More jobs may be waiting."
+                  : "Quiet ones are checked in turn.") +
+                "</p>"
+              : "") +
+          (d.silent?.length
+            ? '<p class="coral">No recent reading for ' +
+              esc(listed(d.silent)) +
+              ".</p>"
+            : "") +
+          (d.problems || [])
+            .map((p) => '<p class="coral">' + esc(p.message) + "</p>")
+            .join(""),
+      );
+      const spoken = $("summary")
+        .querySelector("h1")
+        .textContent.replace(/oldest [^.]*/, "");
+      if ($("spoken").dataset.said !== spoken) {
+        $("spoken").dataset.said = spoken;
+        $("spoken").textContent = $("summary").querySelector("h1").textContent;
+      }
+      morph(
+        $("jumps"),
+        [
+          ["waiting", "Waiting", q.length],
+          ["busy-now", "Running", d.running.length],
+          ["runners", "Runners", d.runners.length],
+          ["done", "Finished"],
+        ]
+          .map(
+            ([to, name, n]) =>
+              '<button data-to="' +
+              to +
+              '" data-key="to-' +
+              to +
+              '">' +
+              name +
+              (n == null ? "" : " <b>" + n + "</b>") +
+              "</button>",
+          )
+          .join(""),
+      );
+
+      const card = (a) => {
+        const run = ["lost", "slow"].includes(a.kind),
+          edge =
+            a.kind === "ready"
+              ? "teal"
+              : a.kind === "busy" && a.oldest < (d.limit || 900000)
+                ? "gold"
+                : "coral";
+        return (
+          '<div class="act ' +
+          edge +
+          '-edge" data-key="card-' +
+          esc(a.group) +
+          '"><h2>' +
+          ticks(a.title) +
+          "</h2><p>" +
+          (run
+            ? ""
+            : "<b>" +
+              count(a.jobs.length, "job") +
+              ", oldest " +
+              duration(a.oldest) +
+              ".</b> ") +
+          ticks(a.why) +
+          "</p>" +
+          (a.todo
+            ? '<p class="' +
+              (edge === "teal" ? "" : "gold") +
+              '">' +
+              ticks(a.todo) +
+              command(a.command, a.group) +
+              "</p>"
+            : "") +
+          '<button class="go" data-jump="' +
+          a.jobs[0].id +
+          '" data-key="act-' +
+          esc(a.group) +
+          '">Show ' +
+          (a.jobs.length > 1 ? "oldest: " : "") +
+          esc(a.jobs[0].name) +
+          "</button></div>"
+        );
+      };
+      // Old readings keep their facts and lose their instructions.
+      const todo = stale ? [] : diag.actions,
+        most = innerWidth < 840 ? 2 : 3,
+        rest = todo.slice(most);
+      morph($("actions"), todo.slice(0, most).map(card).join(""));
+      $("next").hidden = !todo.length;
+      morph(
+        $("more-actions"),
+        rest.length
+          ? '<details><summary class="soft" data-key="more-causes">' +
+              count(rest.length, "more cause") +
+              ", " +
+              count(
+                rest.reduce((n, a) => n + a.jobs.length, 0),
+                "job",
+              ) +
+              '</summary><div id="rest">' +
+              rest.map(card).join("") +
+              "</div></details>"
+          : "",
+      );
+
+      const row = (j) => {
+        const cause = diag.causes.get(j.id),
+          stuck = j.start && !j.end && stalled(j, d, at, d.stall),
+          sel = String(j.id) === selection,
+          [word, color] = j.end ? outcome(j) : [];
+        return (
+          '<button class="row ' +
+          (sel ? "selected" : "") +
+          '" data-job="' +
+          j.id +
+          '" data-key="job-' +
+          j.id +
+          '" aria-expanded="' +
+          sel +
+          '"><span><strong>' +
+          esc(j.name) +
+          "</strong>" +
+          (cause && !stale
+            ? '<span class="why ' +
+              (cause.blocked
+                ? "coral"
+                : cause.kind === "ready"
+                  ? "teal"
+                  : "gold") +
+              '">' +
+              ticks(cause.title) +
+              (cause.rank
+                ? '<span class="rank"> · ' +
+                  cause.rank +
+                  '<span class="sr"> by age</span></span>'
+                : "") +
+              "</span>"
+            : stuck
+              ? '<span class="why coral">' +
+                (stuck.kind === "lost"
+                  ? "Runner went offline"
+                  : "Far past its usual time") +
+                "</span>"
+              : j.p95 && !j.end && at - j.start > j.p95
+                ? '<span class="why gold">Past its usual time</span>'
+                : "") +
+          "<small>" +
+          (j.end
+            ? '<span class="out ' + color + '">' + esc(word) + "</span> · "
+            : "") +
+          esc(j.repo) +
+          " · " +
+          (j.runner ? esc(j.runner) : runnerTags(j.labels)) +
+          (j.end && j.start
+            ? " · waited " + duration(j.start - j.created)
+            : "") +
+          "</small>" +
+          (j.start && !j.end && j.p95
+            ? '<span class="runtime"><i class="' +
+              (at - j.start > j.p95 ? "over" : "") +
+              '" style="width:' +
+              Math.min(100, (100 * (at - j.start)) / j.p95) +
+              '%"></i></span>'
+            : "") +
+          '</span><em class="' +
+          (j.end ? "haze" : j.start ? "teal" : "gold") +
+          '">' +
+          (j.end ? (j.start ? "ran " : "waited ") : "") +
+          duration((j.end || at) - (j.start || j.created)) +
+          "</em></button>"
+        );
+      };
+      const f = $("filter").value.trim().toLowerCase(),
+        match = f
+          ? q.filter((j) =>
+              [j.name, j.repo, ...j.labels].join(" ").toLowerCase().includes(f),
+            )
+          : q;
+      $("waiting").textContent =
+        "Waiting for runners" +
+        (q.length
+          ? " · " + (f ? match.length + " of " + q.length : q.length)
+          : "");
+      morph(
+        $("queue"),
+        few("queue", match, 8).map(row).join("") +
+          more("queue", match.length, 8, "waiting jobs") ||
+          '<p class="empty">' +
+            (f
+              ? "No waiting job matches that filter."
+              : partial
+                ? "None seen, but some repositories were not checked."
+                : stale
+                  ? "None were waiting at the last reading."
+                  : d.coverage
+                    ? "No job is waiting for a runner."
+                    : "No recent job data.") +
+            "</p>",
+      );
+      morph(
+        $("running"),
+        few("running", d.running, 6).map(row).join("") +
+          more("running", d.running.length, 6, "running jobs") ||
+          '<p class="empty">' +
+            (busy.length
+              ? "Relay has not seen the " +
+                (busy.length === 1 ? "job" : "jobs") +
+                " its busy " +
+                (busy.length === 1 ? "runner is" : "runners are") +
+                " working on."
+              : "No jobs are running.") +
+            "</p>",
+      );
+
+      const picked = d.runners.find((r) => runnerKey(r) === host);
+      morph(
+        $("capacity"),
+        '<div class="line"><h2 id="runners" tabindex="-1">Runners</h2><small>Amber blocks are waiting jobs this machine could take</small></div><div class="runners' +
+          (d.runners.length > 4 ? " many" : "") +
+          '">' +
+          d.runners
+            .map((r) => {
+              const j = work.get(r),
+                on = r === picked || (chosen && !chosen.end && fit(chosen, r)),
+                v = d.totals[runnerKey(r)],
+                can = q.filter((j) => fit(j, r)).length,
+                deaf = !stale && diag.deaf.has(r);
+              return (
+                '<button class="machine ' +
+                (on ? "on" : "") +
+                '" data-host="' +
+                esc(runnerKey(r)) +
+                '" data-key="host-' +
+                esc(runnerKey(r)) +
+                '" aria-expanded="' +
+                (r === picked) +
+                '"><div class="pair"><b>' +
+                esc(r.name) +
+                '</b><em class="' +
+                tone(r) +
+                '">' +
+                word(r) +
+                "</em></div>" +
+                (hardware(r.name) !== "Runner"
+                  ? "<small>" + esc(hardware(r.name)) + "</small>"
+                  : belongs(r)
+                    ? "<small>" + esc(belongs(r)) + "</small>"
+                    : "") +
+                '<canvas width="280" height="226" aria-hidden="true"></canvas><b' +
+                (deaf ? ' class="gold"' : "") +
+                ">" +
+                esc(
+                  j?.name ||
+                    (r.busy
+                      ? "Running a job not seen here"
+                      : deaf
+                        ? "Has not taken " + count(can, "job")
+                        : can
+                          ? count(can, "job") +
+                            (online(r) ? " it can take" : " waiting for it")
+                          : "No waiting matches"),
+                ) +
+                "</b><small>" +
+                (j?.repo ? esc(j.repo) + "</small><small>" : "") +
+                runnerTags(r.labels) +
+                "</small>" +
+                (v?.[1]
+                  ? '<div class="strip"><i style="width:' +
+                    (100 * v[0]) / v[1] +
+                    '%"></i></div><small>Busy ' +
+                    Math.round((100 * v[0]) / v[1]) +
+                    "% of the last day</small>"
+                  : "") +
+                "</button>"
+              );
+            })
+            .join("") +
+          "</div>" +
+          (d.runners.length
+            ? ""
+            : '<p class="empty">No runners are registered.</p>'),
+      );
+      document.querySelectorAll(".machine canvas").forEach((el, i) => {
+        const r = d.runners[i],
+          j = work.get(r),
+          wait = q.filter((j) => fit(j, r)).slice(0, 5);
+        drawMachine(
+          el,
+          modelFor(r),
+          !online(r) ? "offline" : r.busy ? "busy" : "idle",
+          wait.map((j) => ({ age: (at - j.created) / 1000, on: j === chosen })),
+          {
+            name: r.name,
+            fill: j?.p95 ? (at - j.start) / j.p95 : 1,
+            slow: j?.p95 && at - j.start > j.p95,
+            lit: chosen && fit(chosen, r),
+          },
+        );
+      });
+
+      let info = "";
+      if (chosen) {
+        const j = chosen,
+          cause =
+            diag.causes.get(j.id) ||
+            (!j.end && j.start && stalled(j, d, at, d.stall)),
+          lacks = (r) =>
+            j.labels.filter(
+              (l) => !r.labels.some((x) => x.toLowerCase() === l.toLowerCase()),
+            ),
+          able = d.runners.map((r) => [r, fit(j, r)]),
+          can = able.filter((x) => x[1]).length;
+        info =
+          "<h2>" +
+          esc(j.name) +
+          "</h2>" +
+          (cause && !stale
+            ? '<p class="' +
+              (cause.blocked || !j.created || j.start
+                ? "coral"
+                : cause.kind === "ready"
+                  ? "teal"
+                  : "gold") +
+              '"><b>' +
+              ticks(cause.title) +
+              "</b></p><p>" +
+              ticks(cause.why) +
+              "</p>" +
+              (cause.place ? "<p>" + esc(cause.place) + "</p>" : "") +
+              (cause.todo
+                ? "<p>" +
+                  ticks(cause.todo) +
+                  command(cause.command, "detail") +
+                  "</p>"
+                : "")
+            : "") +
+          "<p>" +
+          (j.end
+            ? '<b class="' +
+              outcome(j)[1] +
+              '">' +
+              esc(outcome(j)[0]) +
+              "</b> after " +
+              (j.start
+                ? duration(j.end - j.start) +
+                  " on " +
+                  esc(j.runner) +
+                  ". Waited " +
+                  duration(j.start - j.created) +
+                  "."
+                : "waiting " +
+                  duration(j.end - j.created) +
+                  ". GitHub does not say why a job was cancelled.")
+            : "Created " +
+              clock(j.created) +
+              (j.start
+                ? ", started " +
+                  clock(j.start) +
+                  (j.p95
+                    ? ". 19 in 20 runs finish within " + duration(j.p95)
+                    : "")
+                : ", waiting " + duration(at - j.created)) +
+              ".") +
+          "</p>" +
+          (j.step ? "<p>Current step: " + esc(j.step) + "</p>" : "") +
+          "<p>" +
+          runnerTags(j.labels, false) +
+          "</p>" +
+          (app.org || j.repo.includes("/")
+            ? '<p><a data-key="github" target="_blank" rel="noreferrer" href="https://github.com/' +
+              repoName(j.repo).split("/").map(encodeURIComponent).join("/") +
+              "/actions/runs/" +
+              j.run +
+              "/job/" +
+              j.id +
+              '">Open in GitHub ↗</a></p>'
+            : "") +
+          (j.start || j.end
+            ? ""
+            : "<h3>" +
+              (can
+                ? count(can, "runner") + (can === 1 ? " matches" : " match")
+                : "No runner matches") +
+              "</h3>" +
+              few(
+                "who",
+                able.sort((a, b) => b[1] - a[1]),
+                Math.max(4, Math.min(can, 6)),
+              )
+                .map(
+                  ([r, ok]) =>
+                    '<button class="who" data-host="' +
+                    esc(runnerKey(r)) +
+                    '" data-key="who-' +
+                    esc(runnerKey(r)) +
+                    '"><b>' +
+                    esc(called(r, d.runners)) +
+                    '</b><em class="' +
+                    (ok ? tone(r) : "haze") +
+                    '">' +
+                    word(r) +
+                    "</em><small>" +
+                    (ok
+                      ? "Has every label"
+                      : !reaches(j, r)
+                        ? "Serves " +
+                          esc(r.repo || r.source || "another repository")
+                        : "Lacks " +
+                          ticks(listed(lacks(r).map((l) => "`" + l + "`")))) +
+                    "</small></button>",
+                )
+                .join("") +
+              more(
+                "who",
+                able.length,
+                Math.max(4, Math.min(can, 6)),
+                "runners",
+              ));
+      } else if (picked) {
+        const r = picked,
+          mine = d.running.filter((j) => hostOf(j, d.runners) === r),
+          could = q.filter((j) => fit(j, r));
+        info =
+          "<h2>" +
+          esc(r.name) +
+          "</h2>" +
+          (belongs(r)
+            ? '<p class="note">Registered to ' + esc(belongs(r)) + "</p>"
+            : "") +
+          '<p><b class="' +
+          tone(r) +
+          '">' +
+          word(r) +
+          "</b>" +
+          (r.since ? " for " + duration(at - r.since) : "") +
+          "</p>" +
+          (r.status === "offline" && !stale
+            ? "<p>Wake the machine, then start its service from the runner folder:" +
+              command(restart(r), "detail") +
+              "</p>"
+            : "") +
+          "<p>" +
+          runnerTags(r.labels, false) +
+          "</p><h3>Running now</h3>" +
+          (mine.map((j) => mini(j, at)).join("") || "<p>Nothing seen.</p>") +
+          "<h3>Waiting jobs it could take" +
+          (could.length ? " · " + could.length : "") +
+          "</h3>" +
+          (few("could", could, 5)
+            .map((j) => mini(j, at))
+            .join("") + more("could", could.length, 5, "jobs") ||
+            "<p>None.</p>");
+      }
+      morph(
+        detail,
+        info
+          ? '<article data-key="detail-' +
+              esc(selection || host) +
+              '"><button class="close" data-close data-key="close">Close<span class="sr"> details</span></button>' +
+              info +
+              "</article>"
+          : "",
+      );
+
+      const pools = new Map();
+      for (const job of q) {
+        const pool = (job.source || "") + ":" + poolOf(job);
+        if (!pools.has(pool)) pools.set(pool, []);
+        pools.get(pool).push(job);
+      }
+      const byLabel = [...pools].sort((a, b) => b[1].length - a[1].length);
+      morph(
+        $("insight"),
+        (pools.size
+          ? '<h2 class="sep">Waiting by label</h2>' +
+            few("labels", byLabel, 5)
+              .map(([pool, jobs]) => {
+                const matches = d.runners.filter((r) =>
+                    jobs.some((j) => fit(j, r)),
+                  ),
+                  up = matches.filter(online),
+                  idle = up.filter((r) => !r.busy).length;
+                return (
+                  '<button class="row" data-jump="' +
+                  jobs[0].id +
+                  '" data-key="pool-' +
+                  esc(pool) +
+                  '"><span>' +
+                  runnerTags(jobs[0].labels) +
+                  "<small>" +
+                  count(jobs.length, "job") +
+                  ", oldest " +
+                  duration(at - jobs[0].created) +
+                  '</small></span><em class="' +
+                  (idle ? "teal" : up.length ? "gold" : "coral") +
+                  '">' +
+                  (matches.length
+                    ? idle +
+                      " idle, " +
+                      (up.length - idle) +
+                      " busy" +
+                      (matches.length > up.length
+                        ? ", " + (matches.length - up.length) + " offline"
+                        : "")
+                    : "No runner") +
+                  "</em></button>"
+                );
+              })
+              .join("") +
+            more("labels", byLabel.length, 5, "label sets")
+          : "") +
+          (saas
+            ? ""
+            : '<article class="ai"><h2>Qwen4 · Local analysis</h2>' +
+              (d.insightTime && !stale
+                ? "<small>Snapshot at " +
+                  clock(d.insightTime) +
+                  (d.insightCurrent
+                    ? " · counts unchanged"
+                    : " · earlier counts, see current figures above") +
+                  "</small>"
+                : "") +
+              "<p>" +
+              (stale
+                ? "Paused until a new reading arrives."
+                : esc(
+                    d.insight ||
+                      "No explanation at the moment. The queue above does not depend on it.",
+                  )) +
+              "</p></article>"),
+      );
+      const failed = d.recent.filter(
+          (j) => j.start && outcome(j)[1] === "coral",
+        ).length,
+        never = d.recent.filter((j) => !j.start).length;
+      morph(
+        $("recent"),
+        '<h2 class="sep" id="done" tabindex="-1">Recently finished</h2>' +
+          (d.recent.length
+            ? (failed || never
+                ? '<p class="note">Of the last ' +
+                  d.recent.length +
+                  ", " +
+                  [
+                    failed ? failed + " failed" : "",
+                    never ? never + " never started" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" and ") +
+                  ".</p>"
+                : "") +
+              few("recent", d.recent, 6).map(row).join("") +
+              more("recent", d.recent.length, 6, "recent jobs")
+            : '<p class="empty">Nothing has finished yet.</p>'),
+      );
+      // The detail opens beside whatever was chosen, so the page never jumps.
+      const anchor = info
+        ? [...document.querySelectorAll(chosen ? ".row" : ".machine")].find(
+            (el) =>
+              chosen ? el.dataset.job === selection : el.dataset.host === host,
+          )
+        : null;
+      const before = anchor || $("queue");
+      if (before.nextElementSibling !== detail) before.after(detail);
+      if (!$("days").hidden) trends();
+      graph(d);
+    }
+    const mini = (j, at) =>
+      '<button class="who" data-job="' +
+      j.id +
+      '" data-key="mini-' +
+      j.id +
+      '"><b>' +
+      esc(j.name) +
+      '</b><em class="' +
+      (j.start ? "teal" : "gold") +
+      '">' +
+      duration(at - (j.start || j.created)) +
+      "</em><small>" +
+      esc(j.repo) +
+      "</small></button>";
+    const refocus = (key) =>
+      [...document.querySelectorAll("[data-key]")]
+        .find((el) => el.dataset.key === key)
+        ?.focus({ preventScroll: true });
+
+    // Bars for one measure per chart. Arrow keys move between marks, and the table below repeats every value.
+    function bars(days, title, parts, label) {
+      const W = 420,
+        H = 150,
+        L = 46,
+        B = 22,
+        list = [...days].reverse(),
+        sum = (x) => parts.reduce((n, p) => n + (p.of(x) || 0), 0),
+        max = Math.max(1, ...list.map(sum)),
+        step = (W - L) / list.length,
+        gap = Math.min(4, step * 0.16),
+        every = Math.ceil(list.length / 3.6),
+        Y = (v) => 8 + (H - B - 8) * (1 - v / max);
+      return (
+        "<figure><h3>" +
+        title +
+        "</h3>" +
+        (parts.length > 1
+          ? '<small class="key">' +
+            parts
+              .map((p) => '<i style="background:' + p.color + '"></i>' + p.name)
+              .join("") +
+            "</small>"
+          : "") +
+        '<svg viewBox="0 0 ' +
+        W +
+        " " +
+        H +
+        '" role="group" aria-label="' +
+        title +
+        ", " +
+        list.length +
+        ' bars. Use the arrow keys to move between them.">' +
+        [0, max / 2, max]
+          .map(
+            (v) =>
+              '<path d="M' +
+              L +
+              " " +
+              Y(v) +
+              "H" +
+              W +
+              '" stroke="#93bfcc26"/><text x="' +
+              (L - 6) +
+              '" y="' +
+              (Y(v) + 4) +
+              '" text-anchor="end">' +
+              label(v, true) +
+              "</text>",
+          )
+          .join("") +
+        list
+          .map((x, i) => {
+            let base = 0;
+            const last = i === list.length - 1,
+              said =
+                (x.until - x.from > 90000000 ? "Week to " : "") +
+                dated(x.until) +
+                ": " +
+                (sum(x) || x.n
+                  ? parts
+                      .map(
+                        (p) =>
+                          (parts.length > 1 ? p.name + " " : "") +
+                          label(p.of(x)),
+                      )
+                      .join(", ")
+                  : "nothing to show");
+            return (
+              '<g tabindex="' +
+              (last ? 0 : -1) +
+              '" role="img" aria-label="' +
+              esc(said) +
+              '" data-tip="' +
+              esc(said) +
+              '"><rect class="hit" x="' +
+              (L + i * step) +
+              '" y="0" width="' +
+              step +
+              '" height="' +
+              (H - B) +
+              '"/>' +
+              parts
+                .map((p) => {
+                  const v = p.of(x) || 0;
+                  if (!v) return "";
+                  const top = Y(base + v),
+                    tall = Math.max(1.5, Y(base) - top - (base ? 2 : 0));
+                  base += v;
+                  return (
+                    '<rect x="' +
+                    (L + i * step + gap) +
+                    '" y="' +
+                    top +
+                    '" width="' +
+                    (step - gap * 2) +
+                    '" height="' +
+                    tall +
+                    '" rx="' +
+                    Math.min(3, tall / 2) +
+                    '" fill="' +
+                    p.color +
+                    '"/>'
+                  );
+                })
+                .join("") +
+              ((list.length - 1 - i) % every === 0
+                ? '<text x="' +
+                  (L + (i + 0.5) * step + (last ? step / 2 : 0)) +
+                  '" y="' +
+                  (H - 5) +
+                  '" text-anchor="' +
+                  (last ? "end" : "middle") +
+                  '">' +
+                  dated(x.until) +
+                  "</text>"
+                : "") +
+              "</g>"
+            );
+          })
+          .join("") +
+        '</svg><p class="tip" data-own aria-hidden="true"></p></figure>'
+      );
+    }
+    const short = (v) =>
+      v >= 172800000
+        ? Math.round(v / 8640000) / 10 + "d"
+        : v >= 5400000
+          ? Math.round(v / 360000) / 10 + "h"
+          : v >= 60000
+            ? Math.round(v / 60000) + "m"
+            : Math.round(v / 1000) + "s";
+    // Roles are explicit because a browser may drop them from a table that is laid out as cards.
+    const table = (name, heads, rows, stack) =>
+      '<div class="scroll" tabindex="0" role="region" aria-label="' +
+      name +
+      '"><table role="table" class="' +
+      (stack ? "stack" + (heads.length > 6 ? " wide" : "") : "") +
+      '"><tr role="row">' +
+      heads
+        .map((h) => '<th scope="col" role="columnheader">' + h + "</th>")
+        .join("") +
+      "</tr>" +
+      rows
+        .map(
+          (cells) =>
+            '<tr role="row">' +
+            cells
+              .map((c, i) => {
+                const [html, tone = ""] = Array.isArray(c) ? c : [c];
+                return (
+                  '<td role="cell" data-th="' +
+                  heads[i] +
+                  '" class="' +
+                  tone +
+                  '">' +
+                  html +
+                  "</td>"
+                );
+              })
+              .join("") +
+            "</tr>",
+        )
+        .join("") +
+      "</table></div>";
+    const trends = () => (past || data)?.days && stable(drawTrends);
+    function drawTrends() {
+      const d = past || data,
+        full = !!d.period,
+        weekly = full && d.period.days === 90,
+        // The shortest period shows twice its length, so the week before is there to compare.
+        reach = full && d.period.days === 7 ? ", last 14 days" : "",
+        wait = (x) => (full ? x.wait95 : x.wait),
+        whole = (v, axis) => (axis && v % 1 ? "" : String(v));
+      const list = table(
+        weekly ? "Every week" : "Every day",
+        [
+          weekly ? "7 days to" : "24 hours to",
+          "Finished",
+          ...(full ? ["Failed", "Never started"] : []),
+          "Half started in",
+          ...(full ? ["19 in 20 in", "Total wait"] : []),
+          "Usual run",
+        ],
+        d.days.map((x) => [
+          dated(x.until) +
+            (weekly && x.until - x.from < 600000000
+              ? "<small>" +
+                Math.round((x.until - x.from) / 86400000) +
+                " days</small>"
+              : ""),
+          x.n || "—",
+          ...(full
+            ? [x.n ? x.failed : "—", [x.never || "—", x.never ? "coral" : ""]]
+            : []),
+          duration(x.wait),
+          ...(full
+            ? [duration(x.wait95), x.waited ? duration(x.waited) : "—"]
+            : []),
+          duration(x.runtime),
+        ]),
+        full,
+      );
+      const charts = !d.days.some((x) => x.n || x.started || x.never)
+        ? '<p class="empty">No jobs in this period.</p>'
+        : '<div class="charts">' +
+          (full
+            ? bars(
+                d.days,
+                "Time jobs spent waiting" + reach,
+                [
+                  {
+                    name: "Jobs that started",
+                    color: "#d9822b",
+                    of: (x) => x.waited - x.unstarted,
+                  },
+                  {
+                    name: "Not started",
+                    color: "#a48cf0",
+                    of: (x) => x.unstarted,
+                  },
+                ],
+                short,
+              ) +
+              bars(
+                d.days,
+                "Jobs" + reach,
+                [
+                  {
+                    name: "Not failed",
+                    color: "#2ba79c",
+                    of: (x) => x.n - x.failed,
+                  },
+                  { name: "Failed", color: "#e8694f", of: (x) => x.failed },
+                  {
+                    name: "Never started",
+                    color: "#a48cf0",
+                    of: (x) => x.never,
+                  },
+                ],
+                whole,
+              )
+            : bars(
+                d.days,
+                "Typical time to start",
+                [{ name: "Wait", color: "#d9822b", of: wait }],
+                (v) => (v == null ? "—" : short(v)),
+              ) +
+              bars(
+                d.days,
+                "Finished jobs",
+                [{ name: "Jobs", color: "#2ba79c", of: (x) => x.n }],
+                whole,
+              )) +
+          "</div>";
+      morph(
+        $("days"),
+        full
+          ? household(d) +
+              charts +
+              '<details><summary data-key="table">' +
+              (weekly ? "Every week" : "Every day") +
+              " as a table</summary>" +
+              list +
+              "</details>" +
+              breakdown(d)
+          : '<h2 class="sep">Last 14 days</h2>' +
+              privateWeek(d) +
+              charts +
+              list,
+      );
+    }
+    function privateWeek(d) {
+      const n = (a) => a.reduce((s, x) => s + x.n, 0),
+        now = n(d.days.slice(0, 7)),
+        old = n(d.days.slice(7));
+      return (
+        "<p>" +
+        count(now, "job") +
+        " finished in the last 7 days, " +
+        old +
+        ' in the 7 before.</p><p class="note">Jobs that never started are not in this history, so long waits that were cancelled do not show here.</p>'
+      );
+    }
+    const half = (d) => d.period.compare && d.period.days === 90;
+    const earlier = (d) =>
+      d.period.days === 7
+        ? "the week before"
+        : "the " + (half(d) ? 45 : d.period.days) + " days before";
+    const nothing = (d) =>
+      d.period.gap === "readings"
+        ? "Too few recent readings to compare"
+        : "No earlier period to compare";
+    // The longest range is all Relay keeps, so it is compared half with half, and says so.
+    const change = (now, before, show = duration) => {
+      if (before == null || now == null) return nothing(past);
+      const lead = half(past) ? "Last 45 days " + show(now) + ". " : "";
+      if (before === now) return lead + "Same as " + earlier(past);
+      return (
+        lead +
+        '<span class="' +
+        (now < before ? "teal" : "coral") +
+        '">' +
+        (now < before ? "Down from " : "Up from ") +
+        show(before) +
+        "</span>"
+      );
+    };
+    function household(d) {
+      const { now, days, from } = d.period,
+        c = d.period.compare,
+        before = c?.before,
+        recent = c?.now || now,
+        seen = d.reading,
+        down = d.runners.reduce((n, r) => n + r.down, 0),
+        was = d.runners.some((r) => r.before != null)
+          ? d.runners.reduce((n, r) => n + (r.before || 0), 0)
+          : null,
+        lately = d.runners.reduce((n, r) => n + (r.recent || 0), 0),
+        rate = (x) => (x?.n ? Math.round((100 * x.failed) / x.n) : null);
+      const tile = (name, value, note) =>
+        '<div class="tile"><small>' +
+        name +
+        "</small><b>" +
+        value +
+        "</b><small>" +
+        note +
+        "</small></div>";
+      return (
+        '<div class="ranges" role="group" aria-label="Period">' +
+        d.ranges
+          .map(
+            (n) =>
+              '<button data-range="' +
+              n +
+              '" data-key="range-' +
+              n +
+              '" aria-pressed="' +
+              (n === range) +
+              '">' +
+              n +
+              " days</button>",
+          )
+          .join("") +
+        '</div><div class="find"><h2>' +
+        ticks(d.finding.title) +
+        "</h2><p>" +
+        ticks(d.finding.text) +
+        "</p>" +
+        (d.finding.todo
+          ? '<p class="gold">' + ticks(d.finding.todo) + "</p>"
+          : "") +
+        "</div>" +
+        (seen.stale
+          ? '<p class="coral">' +
+            (seen.at
+              ? "The last reading was " +
+                duration(d.now - seen.at) +
+                " ago. Anything since then is missing here, and advice is off until a new one arrives. "
+              : "There is no reading yet. ") +
+            '<a class="teal" data-key="stale" href="' +
+            (seen.connected ? "/settings" : "/connect") +
+            '">' +
+            (seen.connected ? "Check the collector" : "Connect a machine") +
+            "</a></p>"
+          : seen.partial
+            ? '<p class="note">' +
+              (seen.silent.length
+                ? "No recent reading for " + esc(listed(seen.silent)) + ". "
+                : "The last check missed some repositories. ") +
+              "Recent numbers may be too low.</p>"
+            : "") +
+        (data?.backfill
+          ? '<p class="note">Relay is still reading older runs, so earlier days will fill in.</p>'
+          : "") +
+        (d.since && d.since > from + 86400000
+          ? '<p class="note">Relay’s history starts on ' +
+            dated(d.since) +
+            ", so this covers " +
+            count(Math.ceil((d.now - d.since) / 86400000), "day") +
+            ", not " +
+            days +
+            ".</p>"
+          : "") +
+        '<h2 class="sep">Last ' +
+        days +
+        ' days</h2><div class="tiles">' +
+        tile(
+          "19 in 20 that started, within",
+          duration(now.wait95),
+          change(recent.wait95, before?.wait95),
+        ) +
+        tile(
+          "Total time spent waiting",
+          duration(now.waited),
+          change(recent.waited, before?.waited),
+        ) +
+        tile(
+          "Never started",
+          '<span class="' +
+            (now.never ? "coral" : "") +
+            '">' +
+            now.never +
+            "</span>",
+          (now.never
+            ? "Waited up to " + duration(now.longest)
+            : "Every ended job had run") +
+            (now.waiting
+              ? ". " +
+                (now.live === now.waiting
+                  ? count(now.waiting, "job") + " waiting now"
+                  : (now.live ? now.live + " waiting now, " : "") +
+                    count(now.waiting - now.live, "job") +
+                    (now.waiting - now.live === 1 ? " was" : " were") +
+                    " waiting when last checked")
+              : ""),
+        ) +
+        tile(
+          "Finished jobs",
+          now.n,
+          before
+            ? (half(d) ? recent.n + " in the last 45 days, " : "") +
+                before.n +
+                " in " +
+                earlier(d)
+            : nothing(d),
+        ) +
+        tile(
+          "Failed",
+          rate(now) == null ? "—" : rate(now) + "%",
+          change(rate(recent), rate(before), (x) => x + "%"),
+        ) +
+        tile(
+          "Runners offline, added up",
+          duration(down),
+          change(half(d) ? lately : down, was),
+        ) +
+        "</div>"
+      );
+    }
+    function breakdown(d) {
+      const waits = (id, title, rows, name) =>
+        "<div><h2>" +
+        title +
+        "</h2>" +
+        (rows.length
+          ? table(
+              title,
+              [
+                name,
+                "Total wait",
+                "19 in 20 in",
+                "Never started",
+                "Finished",
+                "Failed",
+              ],
+              few(id, rows, 8).map((x) => [
+                Array.isArray(x.label)
+                  ? runnerTags(
+                      x.label.length ? x.label : ["self-hosted"],
+                      false,
+                    )
+                  : esc(x.label),
+                duration(x.waited),
+                duration(x.wait95) +
+                  (x.compare?.before.started && x.compare.now.started
+                    ? "<small>" +
+                      change(x.compare.now.wait95, x.compare.before.wait95) +
+                      "</small>"
+                    : ""),
+                [
+                  x.never +
+                    (x.waiting
+                      ? "<small>" + x.waiting + " waiting</small>"
+                      : ""),
+                  x.never ? "coral" : "",
+                ],
+                x.n,
+                x.failed,
+              ]),
+              true,
+            )
+          : '<p class="empty">No jobs in this period.</p>') +
+        more(
+          id,
+          rows.length,
+          8,
+          id === "pools" ? "label sets" : "repositories",
+        ) +
+        "</div>";
+      const accounts = new Set(d.runners.map((r) => r.source)).size;
+      const side = (s) =>
+        (s.started
+          ? "19 in 20 started within <b>" + duration(s.wait95) + "</b>"
+          : "none started") +
+        (s.never ? ", " + s.never + " never started" : "");
+      const effect = (c) => {
+        const lost = (s) => s.never / (s.started + s.never),
+          gap = lost(c.after) - lost(c.before);
+        if (Math.abs(gap) >= 0.2)
+          return gap < 0
+            ? '<span class="teal">More jobs got to run.</span>'
+            : '<span class="coral">Fewer jobs got to run.</span>';
+        if (c.before.wait95 == null || c.after.wait95 == null)
+          return "Little changed.";
+        return c.after.wait95 < c.before.wait95 * 0.8
+          ? '<span class="teal">Waits got shorter.</span>'
+          : c.after.wait95 > c.before.wait95 * 1.25
+            ? '<span class="coral">Waits got longer.</span>'
+            : "Little changed.";
+      };
+      const jobs = (s) => s.started + s.never;
+      return (
+        '<div class="split">' +
+        waits("pools", "Where jobs waited, by label", d.pools, "Labels") +
+        waits("repos", "By repository", d.repos, "Repository") +
+        "</div>" +
+        '<h2 class="sep">Runners, last ' +
+        d.period.days +
+        " days</h2>" +
+        table(
+          "Runners",
+          ["Runner", "Jobs", "Failed", "Busy", "Offline"],
+          d.runners.map((r) => {
+            const up = r.observed - r.down,
+              home = r.repo || (accounts > 1 ? r.source : "");
+            return [
+              esc(r.name) +
+                (home ? "<small>" + esc(home) + "</small>" : "") +
+                (r.gone ? "<small>Removed " + dated(r.gone) + "</small>" : ""),
+              r.jobs,
+              r.failed,
+              up > 0 ? Math.round((100 * r.busy) / up) + "%" : "—",
+              [
+                (r.observed ? duration(r.down) : "—") +
+                  (r.outages
+                    ? "<small>" + count(r.outages, "time") + "</small>"
+                    : ""),
+                r.down > 3600000 ? "coral" : "",
+              ],
+            ];
+          }),
+        ) +
+        '<p class="note">Busy is a share of the time each runner was online. Gaps when the collector was not reporting count as neither.' +
+        (d.unplaced
+          ? " " +
+            count(d.unplaced, "job") +
+            " ran on a runner that Relay can’t match to one row here."
+          : "") +
+        "</p>" +
+        '<h2 class="sep">Did it help?</h2><p>Relay notes when a runner joins, leaves or changes labels, and compares the 7 days on each side. Other things may have changed too. Add your own notes for anything else.</p>' +
+        (saas
+          ? '<form class="note-form" method="post" action="/changes"><input type="hidden" name="csrf" value="' +
+            esc(app.csrf) +
+            '"><label>What did you change?<input name="title" maxlength="120" required placeholder="Moved nightly builds to 3 am"></label><button>Add note</button></form>'
+          : "") +
+        (d.changes
+          .map(
+            (c) =>
+              '<div class="change" data-key="change-' +
+              c.id +
+              '"><b>' +
+              esc(c.title) +
+              "</b><small>" +
+              dated(c.at) +
+              "</small><p>" +
+              (c.enough
+                ? "Before: " +
+                  side(c.before) +
+                  ". After: " +
+                  side(c.after) +
+                  ". " +
+                  effect(c) +
+                  ' <span class="note">' +
+                  jobs(c.before) +
+                  " jobs before, " +
+                  jobs(c.after) +
+                  " after.</span>"
+                : '<span class="note">Too few jobs to compare yet: ' +
+                  jobs(c.before) +
+                  " before, " +
+                  jobs(c.after) +
+                  " after. Relay needs 5 on each side.</span>") +
+              "</p></div>",
+          )
+          .join("") || '<p class="empty">No changes noted yet.</p>')
+      );
+    }
+    let range = 7,
+      asked = 0;
+    async function loadHistory() {
+      if (!saas) return trends();
+      const id = ++asked;
+      try {
+        const res = await fetch("/history?days=" + range, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw Error();
+        const d = await res.json();
+        if (id !== asked) return;
+        // A tip belongs to the bars it was read from.
+        if (past?.period.days !== d.period.days)
+          for (const tip of document.querySelectorAll("#days .tip"))
+            tip.textContent = "";
+        past = d;
+        trends();
+      } catch {
+        if (id === asked && !past)
+          $("days").innerHTML =
+            '<p class="empty">Trends could not be loaded. Relay will try again.</p>';
+      }
+    }
+    const trendsHash = /^#trends(?:-(30|90))?$/;
+    function show(name, push) {
+      $("board").hidden = name === "trends";
+      $("summary").hidden = $("jumps").hidden = name === "trends";
+      $("days").hidden = name !== "trends";
+      for (const id of ["live", "trends"])
+        $(id).setAttribute("aria-pressed", String(id === name));
+      if (push && saas)
+        history.replaceState(
+          null,
+          "",
+          name === "trends"
+            ? "#trends" + (range === 7 ? "" : "-" + range)
+            : location.pathname,
+        );
+      if (name === "trends") {
+        if (!past && saas)
+          $("days").innerHTML = '<p class="empty">Loading trends…</p>';
+        $("view").hidden = false;
+        loadHistory();
+      }
+    }
+    function fromHash() {
+      const m = trendsHash.exec(location.hash);
+      if (m) {
+        range = Number(m[1] || 7);
+        show("trends");
+      }
+      return !!m;
+    }
+    function choose(job, runner, key) {
+      if (!selection && !host) opener = key;
+      selection = job || "";
+      host = runner || "";
+      render();
+    }
+    function close() {
+      if (!selection && !host) return;
+      host = selection = "";
+      render();
+      refocus(opener);
+    }
+    function jump(id) {
+      show("live");
+      if (
+        ![...data.queued, ...data.running, ...data.recent].some(
+          (j) => String(j.id) === id,
+        )
+      )
+        return;
+      $("filter").value = "";
+      selection = host = "";
+      // A job further down a shortened list still has to be on the page to be shown.
+      for (const [name, list, n] of [
+        ["queue", data.queued, 8],
+        ["running", data.running, 6],
+        ["recent", data.recent, 6],
+      ])
+        if (list.findIndex((j) => String(j.id) === id) >= n) opened.add(name);
+      choose(id, "", "job-" + id);
+      refocus("job-" + id);
+      document.activeElement.scrollIntoView({ block: "center" });
+    }
+    async function copy(b) {
+      const code = b.parentElement.querySelector("code");
+      let said = "Copied";
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+      } catch {
+        // Without clipboard access, select the text so one keystroke copies it.
+        getSelection().selectAllChildren(code);
+        said = "Selected";
+      }
+      b.classList.add("did");
+      b.dataset.said = said;
+      $("said").textContent = said;
+      setTimeout(() => {
+        b.classList.remove("did");
+        $("said").textContent = "";
+      }, 2000);
+    }
+    document.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (!b || (b.type === "submit" && b.form)) return;
+      if (b.id === "live" || b.id === "trends")
+        return (show(b.id, true), render());
+      if ("close" in b.dataset) return close();
+      if (b.dataset.jump) return jump(b.dataset.jump);
+      if ("copy" in b.dataset) return copy(b);
+      if (b.dataset.more) {
+        const name = b.dataset.more;
+        if (!opened.delete(name)) opened.add(name);
+        ["pools", "repos"].includes(name) ? trends() : render();
+        return b.isConnected && b.scrollIntoView({ block: "nearest" });
+      }
+      if (b.dataset.range) {
+        range = Number(b.dataset.range);
+        trends();
+        return show("trends", true);
+      }
+      if (b.dataset.to) {
+        const to = $(b.dataset.to);
+        to?.scrollIntoView({ block: "start" });
+        return to?.focus({ preventScroll: true });
+      }
+      const { job, host: runner, key } = b.dataset;
+      if (!job && !runner) return;
+      // Choosing the open one again closes it.
+      if ((job && job === selection) || (runner && runner === host))
+        return close();
+      const inside = detail.contains(b);
+      choose(job, runner, key);
+      if (inside) {
+        refocus(job ? "job-" + job : "host-" + runner);
+        document.activeElement.scrollIntoView({ block: "center" });
+      } else refocus(key);
+      detail.scrollIntoView({ block: "nearest" });
+    });
+    $("filter").oninput = () => data && render();
+    const tip = (e) => {
+      const g = e.target.closest?.("[data-tip]");
+      if (g)
+        g.closest("figure").querySelector(".tip").textContent = g.dataset.tip;
+    };
+    addEventListener("pointerover", tip);
+    addEventListener("focusin", tip);
+    addEventListener("resize", () => {
+      if (data?.observed) graph(data);
+    });
+    addEventListener("keydown", (e) => {
+      const mark = e.target.closest?.("svg g[data-tip]");
+      if (mark) {
+        const all = [...mark.parentElement.querySelectorAll("g[data-tip]")],
+          to = {
+            ArrowLeft: all.indexOf(mark) - 1,
+            ArrowRight: all.indexOf(mark) + 1,
+            Home: 0,
+            End: all.length - 1,
+          }[e.key];
+        if (to != null) {
+          e.preventDefault();
+          all[to]?.focus();
+        }
+      }
+      if (e.key === "Escape") close();
+      else if (
+        e.key === "v" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.target.closest("input, textarea, select") &&
+        data?.queued?.length
+      )
+        jump(String(data.queued[0].id));
+    });
+
+    $("who").textContent = app.name || app.org || "";
+    if (saas) {
+      for (const [href, label] of app.nav.slice(2)) {
+        const a = document.createElement("a");
+        a.href = href;
+        a.textContent = label;
+        a.id = "nav-" + label.toLowerCase();
+        $("nav").append(a);
+      }
+      $("foot").innerHTML =
+        "<footer>" +
+        (app.test
+          ? '<span class="gold">Test billing. No real payments.</span><a href="/test-controls">Test controls</a>'
+          : "") +
+        '<form method="post" action="/signout" style="margin-left:auto"><input type="hidden" name="csrf" value="' +
+        esc(app.csrf) +
+        '"><button>Sign out</button></form></footer>';
+    } else {
+      const a = document.createElement("a");
+      a.href = "/replay";
+      a.textContent = "Simulated replay ↗";
+      $("nav").append(a);
+    }
+    function extras(d) {
+      if (!saas) return;
+      const n = d.notice;
+      morph(
+        $("notice"),
+        n
+          ? '<p class="banner ' +
+              esc(n.tone) +
+              '">' +
+              esc(n.text) +
+              ' <a class="teal" href="' +
+              esc(n.href) +
+              '">' +
+              esc(n.action) +
+              "</a></p>"
+          : "",
+      );
+      morph(
+        $("nav-alerts"),
+        "Alerts" +
+          (d.open
+            ? ' <b class="badge">' +
+              d.open +
+              '<span class="sr"> open</span></b>'
+            : ""),
+      );
+    }
+    let requestId = 0,
+      started = false;
+    async function refresh() {
+      const id = ++requestId;
+      try {
+        const res = await fetch("/fleet", {
+          cache: "no-store",
+          signal: AbortSignal.timeout(10000),
+        });
+        if (res.status === 401 && saas) return location.assign("/signin");
+        if (!res.ok) throw Error();
+        const d = await res.json();
+        if (id !== requestId) return;
+        if (d.now) skew = d.now - Date.now();
+        extras(d);
+        $("alerts").textContent = "";
+        // An empty answer is not an error. Keep the last reading if there is one, and let its age show.
+        if (!d.observed)
+          return data?.observed && !saas ? render() : first((data = d));
+        data = d;
+        render();
+        if (!started) {
+          started = true;
+          const [, job] = /^#job-(\d+)$/.exec(location.hash) || [];
+          if (job) jump(job);
+        }
+      } catch {
+        if (id !== requestId) return;
+        $("alerts").textContent = data?.observed
+          ? "Relay can’t be reached. This is the last reading it sent."
+          : "Relay can’t be reached. It will keep trying." +
+            (saas ? "" : " If this lasts, reload to sign in again.");
+        $("fresh").textContent = "Offline";
+        $("fresh").className = "coral";
+        if (data?.observed) {
+          data.insight = null;
+          render();
+        } else $("summary").innerHTML = "";
+      }
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        render();
+        refresh();
+      }
+    });
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) {
+        render();
+        refresh();
+      }
+    });
+    addEventListener("hashchange", () => {
+      if (fromHash()) return;
+      if (data?.observed && /^#job-\d+$/.test(location.hash))
+        jump(location.hash.slice(5));
+    });
+    fromHash();
+    refresh();
+    let turn = 0;
+    setInterval(() => {
+      if (document.hidden) return;
+      refresh();
+      // Trends move slowly, and 90 days is a lot to read three times a minute.
+      if (++turn % 3 === 0 && saas && !$("days").hidden) loadHistory();
+    }, 20000);
+  </script>
+</html>

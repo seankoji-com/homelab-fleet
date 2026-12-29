@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Relay: queue and runners (simulated)</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;background:transparent}
+main{container:relay/inline-size;width:100%}
+.ins{--pearl:#eef8fa;--haze:#a3bac8;--dim:#7f98a8;--teal:#68e8dc;--gold:#ffc27a;--coral:#ff9a83;--line:#93bfcc26;
+position:relative;isolation:isolate;overflow:hidden;border-radius:14px;padding:0 18px 16px;color:var(--pearl);color-scheme:dark;
+font:14px/1.42 "Avenir Next","Avenir",system-ui,sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;
+background:radial-gradient(90% 520px at 62% 300px,#17394a 0,#0f2836 38%,transparent 78%),linear-gradient(168deg,#0b1d29,#08151f 46%,#070f19)}
+h1,h2,h3,p,ul,dl,dd,table{margin:0;padding:0}ul{list-style:none}
+button,input,select{font:inherit;color:inherit;letter-spacing:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation;text-align:left}
+:is(button,input,select,a,[tabindex]):focus-visible{outline:2px solid #ffd79f;outline-offset:2px;border-radius:6px}
+b{font-weight:600}.gold{color:var(--gold)}.teal{color:var(--teal)}.coral{color:var(--coral)}.haze{color:var(--haze)}
+[hidden],.sm{display:none!important}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+header{display:flex;align-items:center;gap:14px;height:50px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:8px;font-size:19px;font-weight:640;letter-spacing:-.6px}.brand svg{width:27px;height:27px}
+.sim{font-size:12.5px;line-height:1.2;color:var(--haze);white-space:nowrap}
+nav{margin-left:auto;display:flex;gap:3px}
+nav button,.tabs button{padding:6px 12px;border-radius:8px;color:var(--haze);font-size:13px;font-weight:540}
+:is(nav,.tabs) button[aria-pressed=true]{background:#c4eaf11c;color:var(--pearl);box-shadow:inset 0 0 0 1px #c4eaf114}
+button:hover{color:#fff}
+.lead{position:relative;display:grid;grid-template:"h c" "f f" "o o"/minmax(0,1fr) auto;gap:3px 20px;padding:10px 0 9px;align-items:center}
+.lead h1{grid-area:h}.say1{grid-area:f}.lead i,.lead u,.lead s{font-style:normal;text-decoration:none}
+h1{font-size:24.5px;line-height:1.2;font-weight:620;letter-spacing:-.9px}.lead h1{white-space:nowrap}h1 span{display:inline-block}h1 em{font-style:normal}
+.flow{font-size:15.5px;height:22px}.flow span b{font-weight:inherit}.zero{display:none}.fit{font-size:13.5px;margin-top:1px;color:var(--haze);min-height:39px}.nb{white-space:nowrap}.fit>span{display:block}.fit .drv{color:#dcebf1;font-size:13.4px;letter-spacing:-.2px}.fit .drv b{color:var(--pearl)}
+.clock{grid-area:c;justify-self:end;display:flex;align-items:center;gap:7px;white-space:nowrap}
+.clock time{font-size:19px;font-weight:560;letter-spacing:-.3px}.clock time{display:grid;line-height:1.15;text-align:right}.clock small{color:var(--haze);font-size:11.5px;font-weight:500;letter-spacing:0}
+.ic{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;box-shadow:inset 0 0 0 1px #a9d3de42;background:#a9e3f00d}.ic svg{width:14px;height:14px;fill:currentColor}
+.oldest{grid-area:o;display:flex;align-items:center;gap:0 12px;height:36px;margin-top:5px;padding:0 9px 0 12px;border-radius:9px;background:linear-gradient(90deg,#ffb35f2b,#ffb35f0a 70%);box-shadow:inset 0 0 0 1px #ffc27a4d;line-height:1.3;white-space:nowrap}
+.oldest>*{overflow:hidden;text-overflow:ellipsis}.oldest b{font-size:14px;flex:none}.oldest span{font-size:13px;color:#e6d3bc}.oldest em{font-style:normal;font-size:13px;font-weight:560;margin-left:auto;flex:none}
+.oldest kbd{flex:none;font:600 11px/18px inherit;font-family:inherit;width:19px;text-align:center;border-radius:5px;box-shadow:inset 0 0 0 1px #ffc27a77;color:var(--gold)}
+.oldest.quiet{cursor:default;background:#a9e3f00a;box-shadow:inset 0 0 0 1px var(--line)}.oldest.quiet span{color:var(--haze)}
+.stage{min-width:0}.tcap{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:var(--haze);line-height:18px;white-space:nowrap}.tcap i{display:inline-block;width:5px;height:9px;margin:0 4px 0 9px;background:var(--gold)}.tcap .s{background:var(--teal)}.tcap .c{background:none;box-shadow:inset 0 0 0 1px var(--coral)}
+.tide{position:relative;height:98px;cursor:ew-resize;touch-action:pan-y;user-select:none;-webkit-user-select:none}.tide canvas,.scene canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.tide input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;pointer-events:none}
+.tide:has(input:focus-visible){outline:2px solid #ffd79f;outline-offset:1px;border-radius:8px}
+.chap{position:relative;height:36px}.chap button{position:absolute;top:0;transform:translateX(-50%);text-align:center;font-size:11.5px;line-height:1.25;color:var(--haze);padding:3px 7px;border-radius:7px;white-space:nowrap}
+.chap b{display:block;font-size:12px;color:#d3e4ea}.chap [aria-pressed=true]{color:var(--pearl);background:#c4eaf117}.chap .s{display:none}
+.scene{position:relative;height:372px;margin:0 -18px}.scene canvas{touch-action:pan-y}
+.lab{position:absolute;line-height:1.26;padding:3px 5px;border-radius:7px;font-size:12px;color:#b3c8d4;white-space:nowrap}.lab b{font-size:13.5px;color:var(--pearl);letter-spacing:-.1px}.lab>span{display:block}.lab .nm{color:#dcebf1}.lab.h b{display:block}
+.lab.up{transform:translateX(-50%);text-align:center}.lab{text-shadow:0 0 4px #0a1a26,0 0 9px #0a1a26}.lab.off{opacity:.5}.lab.on{background:#bfe9f31a;box-shadow:inset 0 0 0 1px #bfe9f33a}.lab em{font-style:normal}.lab u{text-decoration:none}.lab .wt{font-size:14px;font-weight:600;line-height:1.2;letter-spacing:-.2px}
+.key{display:flex;flex-wrap:wrap;gap:1px 16px;padding:3px 0 8px;font-size:12px;color:var(--haze)}.key b{font-weight:inherit}.key i{display:inline-block;vertical-align:-1px;margin-right:6px}.key .a{width:5px;height:11px;border-radius:1px;background:linear-gradient(#ffe6b8,#f09a3e)}.key .b{width:9px;height:11px;border-radius:2px;background:linear-gradient(#68e8dc00 45%,#68e8dc 45%);box-shadow:inset 0 0 0 1px #bff5f599}.key .t{width:2.5px;height:11px;border-radius:1px;background:#8dfff2;box-shadow:0 0 5px #68e8dc}
+
+.board{min-width:0}.bh small{display:block;font-size:12px;font-weight:500;letter-spacing:0;color:var(--haze)}.bh{display:flex;align-items:center;gap:12px;border-top:1px solid var(--line);padding:8px 0 5px}
+h2{font-size:15px;font-weight:620;letter-spacing:-.2px}.bh input{margin-left:auto;width:190px;height:28px;padding:0 10px;border-radius:8px;border:1px solid #9cc7d43a;background:#04101875;font-size:12.5px}.bh input::placeholder{color:#8da6b5}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 26px;align-items:start}.grp{break-inside:avoid;margin-bottom:7px}
+.gh{display:flex;align-items:baseline;gap:7px;padding:3px 0 3px;font-size:12px;color:var(--haze);border-bottom:1px solid var(--line)}.gh b{color:var(--pearl);font-size:13px}.gh>span:last-child{margin-left:auto;text-align:right}
+.jn{display:flex;align-items:baseline;gap:0 8px;min-width:0;text-decoration:none}.jn b{flex:none;max-width:100%}.jn span{min-width:0}.job{display:grid;grid-template-columns:7px minmax(0,1fr) auto;gap:8px;align-items:center;width:100%;height:27px;padding:0 6px 0 3px;border-radius:7px;font-size:13.5px}
+.job i{width:5px;border-radius:1.5px;background:linear-gradient(#ffe6b8,#f09a3e);justify-self:center;align-self:end;margin-bottom:8px}
+.job.none i{background:none;box-shadow:inset 0 0 0 1.3px var(--coral)}.job.went i{background:var(--teal)}
+.job b,.job span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.job b{font-weight:560}.job span{color:var(--haze);font-size:12.5px}.job em{font-style:normal;color:var(--gold);font-size:13px}.job.none em{color:var(--coral)}.job.went em{color:var(--teal)}
+.job:hover{background:#c4eaf10e}.job:is([aria-expanded=true],.on){background:#ffc27a1f;box-shadow:inset 0 0 0 1px #ffc27a5c}
+.det{scroll-margin:10px;padding:9px 10px 11px;margin:4px 0 7px;border-radius:9px;background:#04101a8f;box-shadow:inset 0 0 0 1px #9cc7d426;font-size:13px;break-inside:avoid}
+.det h3{font-size:15px;font-weight:620;letter-spacing:-.2px}.det p{margin-top:5px;color:#c9dae2}
+.det .top{display:flex;align-items:start;gap:10px}.det .top>div{flex:1;min-width:0}.x{min-height:26px;padding:3px 9px;border-radius:7px;font-size:12px;color:var(--haze);box-shadow:inset 0 0 0 1px #9cc7d43a;white-space:nowrap}
+.need{display:flex;flex-wrap:wrap;gap:4px 5px;margin-top:8px;font-size:12px}.need>span{padding:1px 7px;border-radius:5px;background:#a9e3f014;color:#d5e6ec}.need b{color:var(--teal);margin-left:3px}.need .z{background:#ff9a8322}.need .z b{color:var(--coral)}
+.occ{margin-top:7px;container:occ/inline-size}.occ button,.occ div.r{display:grid;grid-template:"n t" auto "j j" auto/minmax(0,1fr) auto;gap:0 8px;width:100%;align-content:center;align-items:baseline;font-size:12.5px;line-height:1.35;border-top:1px solid #93bfcc1c;padding:4px 2px 5px}.occ b{grid-area:n}.occ em{grid-area:t}.occ span{grid-area:j;color:#c9dae2;overflow-wrap:anywhere}.occ em{font-style:normal;color:var(--teal)}.occ em.coral{color:var(--coral)}.occ em.gold{color:var(--gold)}
+.occ [aria-pressed=true]{background:#c4eaf114}.occ .then{grid-column:1/-1}.more{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:0 16px;margin-top:4px}.more .lk{margin:0;display:flex;justify-content:space-between;gap:8px;border-top:1px solid #93bfcc1c;font-weight:500}.more .lk span{color:var(--gold)}
+.exs{padding:3px 0 0 3px}.exs li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;padding:4px 6px 5px 0;border-top:1px solid #93bfcc1c;font-size:13px}.exs span{color:var(--haze);font-size:12.5px}.exs li>:nth-child(3){grid-column:1/3;color:#c9dae2}.job.sum{height:auto;min-height:32px;grid-template-columns:minmax(0,1fr) auto;padding:5px 6px 5px 3px;line-height:1.3}.job.sum span{white-space:normal}.job.sum em{color:var(--teal)}
+.non{margin-top:3px;font-size:12px;color:var(--haze)}.non li{padding:3px 0;border-top:1px solid #93bfcc1c}.non b{color:#d5e6ec;margin-right:4px}
+.note{font-size:12px;color:var(--haze)!important}
+.ev{min-width:0}.tabs{display:flex;gap:3px;border-top:1px solid var(--line);padding:9px 0 7px;align-items:center}
+.tabs small{margin-left:auto;color:var(--haze);font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}th{font-weight:500;text-align:left;color:var(--haze);font-size:12px;padding:0 8px 3px 0;white-space:nowrap}td{padding:4px 8px 4px 0;border-top:1px solid var(--line);vertical-align:middle}td.n{white-space:nowrap}.wr{display:none}td:last-child,th:last-child{padding-right:0}
+.u{display:inline-flex;gap:2px;vertical-align:-1px;margin-left:7px}.u i{width:3px;height:11px;border-radius:1px;background:var(--gold)}.u.t i{background:var(--teal)}
+.cmp button{display:grid;grid-template-columns:186px 132px 1fr;gap:16px;align-items:center;width:100%;padding:5px 6px;border-top:1px solid var(--line);font-size:13px}.cmp button[aria-pressed=true]{background:#c4eaf10f}.cmp svg{width:132px;height:52px;display:block}.cmp span{color:#c9dae2}.cmp b{display:block;color:var(--pearl)}
+.coh{padding:9px 6px 4px;border-top:1px solid var(--line);font-size:13px}.coh p{color:#c9dae2}.coh p b{color:var(--pearl)}.mk{display:flex;gap:3px;margin:7px 0 6px}.mk i{width:6px;height:14px;border-radius:1.5px;background:var(--gold)}.mk .s{background:var(--teal);opacity:.75}.mk .z{background:none;box-shadow:inset 0 0 0 1.3px var(--coral)}.coh button{display:grid;grid-template-columns:186px minmax(0,1fr) auto;gap:2px 16px;align-items:center;width:100%;min-height:30px;border-top:1px solid #93bfcc1c}.coh button span{color:var(--haze)}.coh em{font-style:normal}
+.say{max-width:76ch}.say h3{font-size:16px;font-weight:600;letter-spacing:-.2px;margin-bottom:5px}.say p{margin-top:5px;color:#d0e0e7}.say p b:first-child{color:var(--pearl)}.say blockquote{margin:9px 0 2px;padding:1px 0 3px 12px;border-left:2px solid #93bfcc55}.say blockquote :is(h3,p,b){color:var(--haze)!important}.say blockquote h3{font-size:14px;margin-top:4px}
+.lk{color:var(--teal);font-weight:540;margin:7px 18px 0 0;padding:3px 0}.lk:hover{color:#c3fff8}
+footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:12.5px;color:var(--haze)}
+footer button{padding:5px 10px;border-radius:7px;box-shadow:inset 0 0 0 1px #9cc7d433}footer button[aria-pressed=true]{color:var(--pearl);background:#c4eaf11c}
+footer span:last-child{margin-left:auto}
+.page{padding:18px 0 4px}.page h1{font-size:27px}.page .sub{color:#c9dae2;margin-top:5px;max-width:96ch}
+.pools{display:grid;grid-template-columns:repeat(4,1fr);gap:0 18px;margin:14px 0 6px}.pools button{display:flex;align-items:center;gap:6px;padding:8px 0;border-top:2px solid #93bfcc33;color:var(--haze);font-size:12.5px;line-height:1.35}.pools canvas{width:54px;height:56px;flex:none}.pools b{display:block;color:var(--pearl);font-size:14px}.pools [aria-pressed=true]{border-color:var(--teal);color:#d5e6ec;background:linear-gradient(#68e8dc14,transparent)}
+.split{display:grid;gap:14px 34px}.use li{display:grid;grid-template-columns:142px minmax(0,1fr) 38px;gap:10px;align-items:center;height:24px;font-size:12.5px;color:var(--haze)}.use li.me{color:var(--pearl)}.use i{display:block;height:9px;border-radius:2px;background:#93bfcc1f;overflow:hidden}.use i u{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,#2f8f99,#68e8dc)}.use .hi u{background:linear-gradient(90deg,#c8742c,#ffc27a)}.use em{font-style:normal;text-align:right}.use h2{margin-bottom:6px}.use p{margin-top:8px;font-size:12.5px;color:#c9dae2}
+.msc{position:relative;height:310px;margin:8px 0 0}.msc canvas{position:absolute;inset:0;width:100%;height:100%}
+.chart{position:relative;height:270px}.chart svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}.chart text{font-size:12px;fill:#a3bac8}
+.chart input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:crosshair}.chart:has(input:focus-visible){outline:2px solid #ffd79f;border-radius:8px}
+.read{min-height:22px;margin-top:6px;font-size:13.5px}
+.mod{max-width:1000px}.mod input{width:100%;accent-color:#68e8dc;height:30px;margin:2px 0 0}.mod label{display:flex;justify-content:space-between;margin-top:18px}
+.gantt{position:relative;margin:16px 0 4px}.gantt div{position:relative;height:34px;border-top:1px solid var(--line)}.gantt span{position:absolute;top:6px;height:21px;border-radius:4px;font-size:12px;line-height:21px;padding:0 7px;white-space:nowrap;overflow:hidden}
+.gantt .q{background:repeating-linear-gradient(115deg,#ffc27a38 0 5px,#ffc27a1f 5px 10px);box-shadow:inset 0 0 0 1px #ffc27a77}.gantt .w{background:linear-gradient(#5fe0d5,#1fa7ac);color:#04222a;font-weight:600}.gantt .rg{padding:0;background:var(--pearl);opacity:.75}.gantt .o{box-shadow:inset 0 0 0 1px #9cc7d455;color:var(--haze)}
+.big{font-size:30px;font-weight:620;letter-spacing:-1px;margin-top:16px}
+@container occ (min-width:480px){.occ :is(button,div.r){grid-template:"n j t" auto/142px minmax(0,1fr) auto;min-height:26px;padding:2px}.occ span{color:var(--haze)}}
+@container relay (min-width:1100px){
+.ins{padding:0 24px 16px}.lead h1{font-size:36px}.fit .drv{font-size:14px;letter-spacing:0}.lead{grid-template:"h o c" "f o c"/minmax(0,1fr) 356px auto;padding:10px 0 8px;gap:1px 22px}
+.oldest{display:grid;grid-template-columns:minmax(0,1fr) auto;height:66px;margin:0;padding:5px 12px 6px 14px;gap:0 10px;align-content:center}.oldest b{font-size:15px}.oldest em{grid-column:1;margin:0}.oldest kbd{grid-area:1/2/4/3}
+.body{display:grid;grid-template-columns:376px minmax(0,1fr);grid-template-rows:auto 1fr;gap:0 34px}
+.board{grid-row:1/3}.cols{display:block}.bh{border-top:0;padding-top:0}.job{height:28px}.bh input{width:168px}.split{grid-template-columns:minmax(0,1fr) 372px}.chart{height:546px}.pools canvas{width:78px;height:80px}.pools button{gap:10px}.msc{height:378px}.use li{height:37px!important}.page .sub{max-width:120ch}.mod{max-width:none}
+.tide{height:102px}.scene{height:430px;margin:0 -24px 0 -20px}
+}
+@container relay (min-width:1100px) and (max-width:1399px){.lead{grid-template:"h c" 43px "f o" 66px/minmax(0,1fr) 300px;gap:1px 22px}.fit .drv s{display:inline}}
+@container relay (max-width:719px){
+.ins{padding:0 14px 14px}header{gap:8px}.brand{font-size:17px;gap:6px}.brand svg{width:23px}.sim{font-size:11.5px;white-space:normal;width:58px}.lg{display:none!important}.sm{display:inline!important}nav{gap:0}nav button{padding:0 10px;height:44px}
+.lead{grid-template:"h" "f" "o"/minmax(0,1fr);padding:7px 0 7px;gap:4px}.lead h1{font-size:22px;letter-spacing:-.7px}.lead h1 span{display:block}.lead h1 .cnt{font-size:29px;line-height:44px;letter-spacing:-1.1px}
+.clock{position:absolute;right:0;top:7px;gap:9px}.clock time{font-size:16px}.clock small{font-size:11px}.clock .ic{width:44px;height:44px;order:2}.clock .nx{display:none}
+.flow{display:grid;grid-template-columns:1.25fr repeat(3,1fr);gap:0 1px;height:42px;margin:2px 0 5px;border-radius:9px;overflow:hidden;font-size:11.5px;line-height:1.15;background:var(--line)}.flow>:is(span,.dl){display:grid;align-content:center;padding:0 0 0 9px;background:#0d2130;font-weight:500}.flow>.dl{color:var(--haze)}.flow>* b{font-size:17px;font-weight:620;color:var(--pearl);letter-spacing:-.4px}.flow>span b{color:inherit}.flow>p{grid-column:1/-1;background:#0d2130;padding:4px 9px;font-size:13px;line-height:17px}.flow>p b{font-size:13px;letter-spacing:0}
+.fit,.fit .drv{font-size:13px;line-height:18px}.fit{min-height:54px;margin:0}
+.oldest{display:grid;grid-template-columns:minmax(0,1fr) auto;height:46px;margin:0;padding:0 10px 0 11px;gap:0 8px;align-content:center}.oldest kbd{display:none}.oldest span{grid-area:2/1;font-size:12.5px}.oldest em{grid-area:1/2/3/3;max-width:112px;white-space:normal;text-align:right;font-size:12.5px;line-height:1.25}
+.tide{height:80px}.tcap{font-size:11px;line-height:16px}.tcap i{margin-left:6px}.chap{display:grid;grid-template-columns:repeat(5,1fr);height:44px;gap:2px}.chap button{position:static;transform:none;padding:3px 0;font-size:11px;min-width:0}.chap .l{display:none}.chap .s{display:inline}
+.scene{height:384px;margin:0 -14px}.lab{font-size:11.5px;padding:2px 4px}.lab b{font-size:12.5px}button.lab{min-height:44px;min-width:44px;align-content:start}button.lab.ln{pointer-events:none}.lab.ln::before,.lab.ln::after{content:'';position:absolute;left:0;top:0;width:100%;height:47px;pointer-events:auto}.lab.ln::after{top:47px;width:62px;height:auto;bottom:0}.key{font-size:11.5px;gap:0 8px;padding:3px 0 6px}
+.key{flex-wrap:nowrap;white-space:nowrap;justify-content:space-between}.cols{display:block}.job{height:44px;font-size:14.5px}.jn{flex-wrap:wrap;line-height:1.24}.job i{margin-bottom:12px}.bh{padding:4px 0 2px}.bh h2{white-space:nowrap;font-size:14.5px}.bh input{width:auto;flex:1;min-width:0;height:44px;font-size:16px}
+.x{min-height:44px;padding:0 14px}.occ button{min-height:44px}.lk{min-height:44px}.tabs button,footer button{min-height:44px;padding:0 12px}footer span:last-child{margin-left:0}.tabs small{display:none}
+.cmp button{grid-template-columns:1fr 104px;gap:3px 10px;padding:8px 2px}.cmp svg{width:104px;grid-row:1}.cmp>button>svg{grid-column:2}.cmp button>span:last-child{grid-column:1/3}
+.coh button{grid-template-columns:minmax(0,1fr) auto;min-height:48px;padding:5px 0}.coh button span{grid-area:2/1}.coh em{grid-area:1/2/3/3;max-width:104px;text-align:right}.why,.u{display:none}.wr{display:table-row}.wr td{border-top:0;padding-top:0;color:var(--haze);font-size:12px}td,th{padding-right:5px}.fit .drv{font-size:13.5px}.job.sum{height:auto;min-height:44px}.exs li{padding:7px 4px 8px 0}.use li{grid-template-columns:132px minmax(0,1fr) 36px}.more{grid-template-columns:1fr}.more .lk{align-items:center}.msc{height:196px}.pools canvas{width:56px;height:58px}.pools button{gap:6px}
+.pools{grid-template-columns:1fr 1fr}.chart{height:220px}.page h1{font-size:23px}.gantt span{font-size:11px;padding:0 4px}
+}
+@container relay (max-width:384px){.lead h1 .cnt{font-size:26px}}
+@container relay (max-width:374px){.lead h1{font-size:20.4px}.lead h1 .cnt{font-size:24px}.fit,.fit .drv{font-size:12.5px}.fit>span{letter-spacing:-.15px}.lab.h{padding:2px 0;letter-spacing:-.25px}}
+@container relay (max-width:350px){.brand span{display:none}.lead h1{font-size:18.2px;letter-spacing:-.6px}.lead s{display:none}.fit>span{letter-spacing:-.15px}.lead h1 .cnt{font-size:21px;letter-spacing:-.9px}.clock{gap:6px}.lead h1 .cnt,.clock .ic{height:44px}.clock time{font-size:15px}.lab b{font-size:11.5px}.lab{font-size:11px}.lab>.nm{letter-spacing:-.25px}nav button{padding:0 9px}.fit,.fit .drv{font-size:12.5px;line-height:17px}.fit{min-height:51px}.flow{height:38px}.flow>:is(span,.dl){padding-left:7px;font-size:11px}.flow>* b{font-size:16px}.flow>p{font-size:12px;padding:2px 7px}.flow>p b{font-size:12px}.oldest{height:44px;padding:0 8px}.oldest b{font-size:13px}.oldest span,.oldest em{font-size:11.5px}.oldest em{max-width:98px}.tide{height:72px}.scene{height:342px}.key{font-size:11px}table{font-size:12px}th{font-size:10.5px}td,th{padding-right:3px}}
+</style></head><body><main id="relay"><div class="ins">
+<header><div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="#68e8dc" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m4 14 11-7 13 8-6 4-8-5"/><path d="m4 20 5-3 8 5 5-3" opacity=".75"/><path d="m9 23.500 6 3.500 5-3" opacity=".5"/></svg><span>Relay</span></div><span class="sim"><span class="lg">GitHub Actions replay. Simulated data.</span><span class="sm">Simulated replay</span></span>
+<nav aria-label="Views"><button data-view="now" aria-pressed="true">Queue</button><button data-view="trends" aria-pressed="false">Trends</button><button data-view="model" aria-pressed="false">What if</button></nav></header>
+<section id="now">
+<div class="lead"><h1 id="headline"></h1><div class="say1"><p class="flow" id="flow"></p><p class="fit" id="fit"></p></div>
+<div class="clock"><button class="ic" id="play"></button><button class="ic nx" id="next" aria-label="Jump to the next pickup" title="Next pickup"><svg viewBox="0 0 14 14"><path d="M2 2l7 5-7 5zM10.500 2h2v10h-2z"/></svg></button><time><span id="clock"></span><small>28 Dec, AEDT</small></time></div><button class="oldest" id="oldest" data-f="old"></button></div>
+<div class="body"><div class="stage">
+<div class="tcap"><span>Jobs waiting<span class="lg"> for your runners</span></span><span><span class="lg">Each minute</span><i></i>arrived<i class="s"></i>started<i class="c"></i>cancelled</span></div><div class="tide" id="tidebox"><canvas id="tide" aria-hidden="true"></canvas><input id="scrub" type="range" min="-600" max="3060" step="15" aria-label="Replay time"></div>
+<div class="chap" id="chap" role="group" aria-label="Moments in this replay"></div>
+<div class="scene" id="scene"><canvas id="floor" role="img"></canvas><div id="labels"></div></div><p class="key"><span><i class="a"></i>Taller<b class="lg"> means a</b><b class="sm">:</b> longer wait</span><span><i class="b"></i>Fill<b class="lg"> is run time against usual p95</b><b class="sm">: time vs p95</b></span><span><i class="t"></i><b class="sm">Mark: one start</b><b class="lg">One start in the last 10 minutes</b></span></p>
+<div id="rdet"></div></div>
+<section class="board" id="board" aria-label="Waiting jobs"><div class="bh"><div><h2 id="bt"></h2><small id="bs"></small></div><input id="find" type="search" placeholder="Find a job or label" aria-label="Filter waiting jobs"></div><div class="cols" id="rows"></div></section>
+<section class="ev" aria-label="Evidence"><div class="tabs" id="tabs"><button data-tab="pace" aria-pressed="true">Pace by pool</button><button data-tab="cmp" aria-pressed="false">Compare</button><button data-tab="ai" aria-pressed="false">Qwen4</button><small id="tabnote"></small></div><div id="panel"></div></section></div>
+<footer><span>Try a feed fault:</span><button data-feed="live" aria-pressed="true">Both live</button><button data-feed="runners" aria-pressed="false">Runners stale</button><button data-feed="queue" aria-pressed="false">Queue missing</button><button id="still"></button><span id="fresh"></span></footer></section>
+<section id="trends" class="page" hidden></section><section id="model" class="page" hidden></section>
+<p class="sr" id="live" aria-live="polite"></p></div></main>
+<!-- hardware -->
+<script>
+'use strict';
+const RAW={"J":[["Container smoke test","storefront","main",4093,1,"D",-2671,-2664,-2261,2,null,540],["Container smoke test","storefront","main",4085,1,"D",-2630,-2623,-2265,0,null,480],["Scan container image","freshen","main",4105,1,"D",-2615,-2609,-2253,5,null,480],["Integration tests","api","main",4101,1,"D",-2574,-2571,-2286,4,null,380],["Publish image","handbook","main",4097,1,"D",-2494,-2489,-2015,3,null,640],["Build image","freshen","main",4089,1,"D",-2330,-2326,-1994,1,null,450],["Unit tests","api","main",4084,1,"D",-2237,-2231,-1970,0,null,350],["Unit tests","api","main",4092,1,"D",-2212,-2206,-1900,2,null,410],["Container smoke test","storefront","main",4100,1,"D",-2164,-2157,-1709,4,null,600],["Publish image","handbook","main",4104,1,"D",-2092,-2087,-1828,5,null,350],["Build image","freshen","main",4096,1,"D",-1927,-1923,-1546,3,null,510],["Integration tests","api","main",4083,1,"D",-1844,-1839,-1415,0,null,570],["Scan container image","freshen","main",4088,1,"D",-1829,-1826,-1591,1,null,320],["Integration tests","api","main",4091,1,"D",-1753,-1748,-1279,2,null,630],["Build image","freshen","main",4103,1,"D",-1719,-1715,-1293,5,null,570],["Unit tests","api","main",4099,1,"D",-1639,-1633,-1282,4,null,470],["Link check","handbook","main",4108,1,"I",-1604,-1600,-1290,10,null,420],["Archive nightly build","mobile","main",4106,1,"X",-1512,-1500,-1010,8,null,660],["Scan container image","freshen","main",4095,1,"D",-1510,-1507,-1227,3,null,380],["Publish image","handbook","main",4087,1,"D",-1483,-1476,-1078,1,null,540],["Container smoke test","storefront","main",4082,1,"D",-1341,-1337,-1010,0,null,440],["Build arm64 base","freshen","main",4107,1,"A",-1290,-1286,-790,6,null,670],["Scan container image","freshen","main",4102,1,"D",-1236,-1233,-908,5,null,440],["Notarise helper","freshen","main",4109,1,"N",-1204,-1200,-1040,7,null,240],["Container smoke test","storefront","main",4090,1,"D",-1184,-1180,-808,2,null,500],["Integration tests","api","main",4098,1,"D",-1114,-1109,-728,4,null,510],["Publish image","handbook","main",4094,1,"D",-1098,-1091,-648,3,null,600],["Build image","freshen","main",4086,1,"D",-1022,-1016,-658,1,null,480],["Unit tests","api","main",4081,1,"D",-988,-985,-708,0,null,370],["Build image","storefront","main",4119,1,"D",-965,-552,-200,5,null,480],["Scan container image","storefront","main",4115,1,"D",-930,-900,-560,5,null,460],["Lint containers","freshen","main",4121,1,"D",-900,-462,-240,2,null,300],["Link check","handbook","main",4117,1,"I",-884,-880,-590,10,null,390],["Deploy Home Assistant","homelab-stack","main",4120,1,"B",-880,-492,-260,1,null,310],["UI test suite","mobile","main",4116,1,"X",-866,-860,360,8,null,570],["Contract tests","api","main",4122,1,"D",-850,-412,-150,0,null,350],["Build image","freshen","fleet-filter",4112,1,"D",-842,-800,-470,2,null,450],["Package chart","freshen","main",4124,1,"D",-815,-322,-95,4,null,310],["Unit tests","api","retry-budget",4125,1,"D",-790,-252,100,1,null,480],["Unit tests","api","main",4114,1,"D",-775,-720,-330,4,null,530],["Build amd64","homelab-stack","main",912,1,"D",-760,148,454,3,null,410],["Unit tests","storefront","cart-totals",4110,1,"D",-752,-700,-420,0,null,380],["Deploy Uptime Kuma","homelab-stack","main",4123,1,"B",-745,-372,-130,3,null,330],["Deploy Loki","homelab-stack","main",4111,1,"B",-735,-650,-500,1,null,240],["Deploy Caddy","homelab-stack","main",4113,1,"B",-720,-640,-380,3,null,350],["Build arm64 base","freshen","main",4118,1,"A",-704,-700,-380,6,null,430],["Build docs image","handbook","main",4127,1,"D",-700,-192,240,5,null,580],["Integration tests","storefront","cart-totals",4128,1,"D",-690,null,null,null,-275,350],["Verify backups","homelab","main",4126,1,"B",-655,-232,160,2,null,530],["Integration tests","api","main",4137,1,"D",-540,108,450,1,null,460],["Link check","handbook","search-index",4132,1,"I",-503,-500,-210,10,null,390],["Integration tests","api","retry-budget",4138,1,"D",-478,208,560,0,null,480],["Notarise helper","freshen","main",4133,1,"N",-434,-430,-250,7,null,240],["Publish image","freshen","main",4139,1,"D",-415,248,690,5,null,600],["Deploy Prometheus","homelab-stack","main",4131,1,"B",-395,-87,300,4,null,520],["Deploy n8n","homelab-stack","main",4143,1,"B",-381,168,520,2,null,480],["Build image","api","main",4129,1,"D",-350,-142,200,0,null,460],["E2E shard 1 of 2","storefront","checkout-v2",4201,1,"D",-338,458,740,1,null,380],["Migrate test database","api","main",4130,1,"D",-306,-122,140,3,null,350],["Format check","freshen","fleet-filter",4134,1,"M",-304,-301,-170,9,null,240],["Simulator tests","mobile","main",4147,1,"X",-295,368,638,8,null,360],["Redeploy NAS stack","homelab-stack","main",4144,1,"B",-284,308,620,4,null,420],["E2E shard 2 of 2","storefront","checkout-v2",4201,1,"D",-266,568,1100,0,null,720],["Scan container image","api","main",4140,1,"D",-190,698,1180,5,null,650],["Backup restore drill","homelab","main",4145,1,"B",-173,462,960,3,null,670],["Snapshot tests","mobile","dark-mode",4148,1,"X",-160,646,1560,8,null,990],["Build arm64 base","freshen","fleet-filter",4135,1,"A",-155,-150,330,6,null,650],["Build docs preview","handbook","search-index",4141,1,"D",-118,628,1000,4,null,500],["Browser smoke test","graphics","arm-canvas",377,1,"G",-112,null,null,null,1880,350],["Archive TestFlight build","mobile","release/4.2",4149,1,"X",-75,1568,1700,8,null,240],["Link check","handbook","main",4136,1,"I",-74,-70,380,11,null,610],["Deploy Immich","homelab-stack","main",4146,1,"B",-64,528,980,2,null,610],["Integration tests","api","main",4142,2,"D",-41,748,1040,1,null,390],["Build image","api","schema-v3",4230,1,"D",22,null,null,null,1172,350],["Unit tests","api","schema-v3",4230,1,"D",47,null,null,null,1172,350],["Contract tests","api","schema-v3",4230,1,"D",71,null,null,null,1173,350],["Deploy Paperless","homelab-stack","main",4150,1,"B",96,968,1600,3,null,850],["Test on iPad","mobile","dark-mode",4151,1,"X",118,1708,1830,8,null,240],["Migrate staging data","api","schema-v3",4230,1,"B",133,null,null,null,1173,350],["Publish chart","freshen","main",4152,1,"D",171,1048,1700,1,null,880],["Integration tests","api","schema-v3",4230,1,"D",204,null,null,null,1174,350],["Link check","handbook","main",4153,1,"I",205,209,430,10,null,300],["Deploy Jellyfin","homelab-stack","main",4154,1,"B",236,988,1520,2,null,720],["Load test","api","schema-v3",4230,1,"B",281,null,null,null,1174,350],["Package chart","api","schema-v3",4230,1,"D",352,null,null,null,1175,350],["Rotate backups","homelab","main",4155,1,"B",455,1008,1650,4,null,870],["Build arm64 base","freshen","main",4156,1,"A",500,504,1000,6,null,670],["Accessibility audit","mobile","dark-mode",4157,1,"X",570,1838,1950,8,null,240],["Lint containers","api","schema-v3",4230,1,"D",610,null,null,null,1175,350],["Link check","handbook","search-index",4158,1,"I",696,700,1010,10,null,420],["Container smoke test","storefront","main",4159,1,"D",790,1108,1800,0,null,930],["Localisation tests","mobile","main",4160,1,"X",1010,1958,2200,8,null,330],["Deploy Vaultwarden","homelab-stack","main",4161,1,"B",1150,1528,1900,2,null,500],["Refresh base image","freshen","main",4162,1,"A",1736,1740,2776,6,null,540],["Browser smoke test","graphics","arm-canvas",378,1,"W",1884,1888,2130,0,null,330],["Build image","storefront","main",4163,1,"D",1960,1964,2410,5,null,600],["Build arm64","homelab-stack","runner-image",913,1,"A",2178,2784,2971,6,null,250],["Build amd64","homelab-stack","runner-image",913,1,"D",2178,2182,2484,0,null,410],["Deploy Gitea","homelab-stack","main",4164,1,"B",2296,2300,2900,1,null,810],["Deploy Mealie","homelab-stack","main",4165,1,"B",2346,2350,2850,2,null,680],["Simulator tests","mobile","main",4166,1,"X",2376,2380,2880,8,null,680],["Unit tests","api","main",4167,1,"D",2426,2430,2950,5,null,700],["Integration tests","api","main",4168,1,"D",2496,2500,3200,3,null,950],["GPU render tests","graphics","main",4169,1,"W",2590,2594,3000,0,null,550],["Link check","handbook","main",4170,1,"I",2596,2600,3200,10,null,810]],"L":{"D":["Linux","X64","has-docker"],"B":["Linux","X64","bosgame"],"X":["macOS","ARM64","xcode","host-maclab"],"G":["Linux","ARM64","has-webgl"],"A":["Linux","ARM64","has-docker","host-mbp"],"I":["Linux","X64","imac-wsl"],"N":["macOS","ARM64","host-mbp"],"M":["Linux","ARM64","host-maclab-linux"],"W":["Linux","X64","has-webgl"]},"S":[["mint-linux-alpha",0,"Linux X64 has-docker mint has-webgl host-mint"],["bosgame-linux-alpha",1,"Linux X64 has-docker bosgame host-bosgame"],["bosgame-linux-beta",1,"Linux X64 has-docker bosgame host-bosgame"],["bosgame-linux-gamma",1,"Linux X64 has-docker bosgame host-bosgame"],["bosgame-linux-delta",1,"Linux X64 has-docker bosgame host-bosgame"],["optiplex-linux-alpha",2,"Linux X64 has-docker host-optiplex"],["mbp-linux-alpha",3,"Linux ARM64 has-docker host-mbp"],["mbp-macos-alpha",3,"macOS ARM64 host-mbp"],["maclab-macos-alpha",4,"macOS ARM64 xcode host-maclab"],["maclab-linux-alpha",4,"Linux ARM64 host-maclab-linux"],["imac-wsl-alpha",5,"Linux X64 host-imac imac-wsl"],["imac-wsl-beta",5,"Linux X64 host-imac imac-wsl"]]};
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],PI=Math.PI,TAU=PI*2,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const jobs=RAW.J.map((a,id)=>({id,name:a[0],repo:a[1],branch:a[2],run:a[3],tr:a[4],type:a[5],q:a[6],s:a[7],e:a[8],slot:a[9],x:a[10],p95:a[11],need:['self-hosted',...RAW.L[a[5]]]}));
+const slots=RAW.S.map((a,i)=>({i,name:a[0],host:a[1],tags:['self-hosted',...a[2].split(' ')]}));
+const hosts=['Mint','Bosgame','OptiPlex','MacBook Pro','MacLab','iMac'];
+const held=[[9,'Mint is serving Qwen4, so the controller holds nine more slots. They are not idle capacity.'],[1,'A fifth Bosgame slot is held until more memory is free.']];
+const G={D:{n:'x64 Docker',s:'6 slots'},B:{n:'Bosgame only',s:'4 of the same 6'},X:{n:'Xcode',s:'1 slot'},G:{n:'ARM64 WebGL',s:'no runner'},A:{n:'ARM64 Docker',s:'1 slot'},I:{n:'iMac WSL',s:'2 slots'},N:{n:'MacBook macOS',s:'1 slot'},M:{n:'MacLab Linux',s:'1 slot'},W:{n:'x64 WebGL',s:'1 slot'}};
+// name, repo, kind, why it is separate, from, until
+const outside=[['Container paths on one OptiPlex runner','homelab-stack','unclassified','Asks only for host-optiplex, never self-hosted',-203,1310],['Deploy production','api','approval','Needs approval for the production environment',-2220,1690],['TestFlight release','mobile','approval','Needs approval for the app-store environment',-1330,2420],['Publish image index','homelab-stack','dependency','Needs Build amd64 to finish first',-760,454],['Deploy docs','handbook','concurrency','Its concurrency group, docs-production, is in use by an earlier run',-150,260],['Publish release chart','freshen','dependency','Needs Publish chart to finish first',171,1700],['Deploy storefront','storefront','concurrency','Its concurrency group, storefront-production, is in use by an earlier run',640,1420],['Publish image index','homelab-stack','dependency','Needs Build amd64 and Build arm64 to finish first',2178,2971],['Deploy docs','handbook','concurrency','Its concurrency group, docs-production, is in use by an earlier run',2520,2920],['Link check','docs-site','hosted','GitHub-hosted, asks for ubuntu-24.04',-96,60],['CodeQL','freshen','hosted','GitHub-hosted, asks for ubuntu-24.04',-61,75],['Windows package','freshen','hosted','GitHub-hosted, asks for windows-2025',-38,190]];
+const has=(j,s)=>j.need.every(l=>s.tags.some(t=>t.toLowerCase()===l.toLowerCase()));
+jobs.forEach(j=>j.fit=slots.filter(s=>has(j,s)));
+const pad=n=>String(n).padStart(2,'0'),clk=(t,sec=true)=>{let v=65700+Math.round(t);return pad(Math.floor(v/3600))+':'+pad(Math.floor(v/60)%60)+(sec?':'+pad(v%60):'')};
+const dur=s=>{s=Math.max(0,Math.round(s));return s<60?s+'s':Math.floor(s/60)+'m '+pad(s%60)+'s'};
+const pl=(n,w)=>n+' '+w+(n===1?'':'s'),esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const waiting=t=>jobs.filter(j=>j.q<=t&&(j.s==null||j.s>t)&&(j.x==null||j.x>t));
+const running=t=>jobs.filter(j=>j.s!=null&&j.s<=t&&j.e>t);
+const within=(v,t,w)=>v!=null&&v>t-w&&v<=t;
+function flow(t,w=600,f=()=>true){let J=jobs.filter(f);return{from:waiting(t-w).filter(f).length,to:waiting(t).filter(f).length,arr:J.filter(j=>within(j.q,t,w)).length,st:J.filter(j=>within(j.s,t,w)).length,can:J.filter(j=>within(j.x,t,w)).length,done:J.filter(j=>within(j.e,t,w)).length}}
+const regs=(s,p)=>s.i===0&&p.e===2484?81:8;
+// A finished job leaves its slot re-registering. "since" is the job's end during that time, and the moment it was ready after it.
+function slotState(s,t){let j=jobs.find(j=>j.slot===s.i&&j.s<=t&&j.e>t);if(j)return{j,k:'busy',slow:t-j.s>j.p95};let p=jobs.filter(j=>j.slot===s.i&&j.e<=t).sort((a,b)=>b.e-a.e)[0];if(!p)return{k:'idle',since:null};let up=p.e+regs(s,p);return t<up?{k:'recycling',since:p.e,p}:{k:'idle',since:up,p}}
+// Where a job's matching slots are in their cycle. Busy, re-registering and idle are counted apart everywhere.
+function match(j,at){let n=k=>j.fit.filter(s=>at[s.i].k===k).length;return{n:j.fit.length,busy:n('busy'),rc:n('recycling'),idle:n('idle')}}
+function startable(W,at){let who={},take=(j,seen)=>j.fit.some(s=>at[s.i].k==='idle'&&!seen.has(s.i)&&(seen.add(s.i),who[s.i]==null||take(who[s.i],seen))&&(who[s.i]=j,true));return W.filter(j=>take(j,new Set())).length}
+const mix=(m,free='idle')=>[m.busy&&m.busy+' busy',m.rc&&m.rc+' re-registering',m.idle&&m.idle+' '+free].filter(Boolean).join(', ');
+function standing(j,at){let m=match(j,at),one=m.n===1;return!m.n?['coral','No runner fits']:m.idle?['teal',one?'Its only runner is free':m.idle+' of '+m.n+' matching runners free']:m.rc?['gold',one?'Its only runner is re-registering':m.busy+' matches busy, '+m.rc+' re-registering']:['gold',one?'Its only runner is busy':'All '+m.n+' matching runners busy']}
+// Last observed step change. A heartbeat only proves the runner is online.
+function step(j,t){if(j.name==='UI test suite')return t<130?-245:Math.max(130,t-(t-130)%52);if(j.name==='Refresh base image'&&t>=2388)return t<2745?2388:2745;let g=38+j.id*7%31;return t-(t-j.s)%g}
+
+let t=0,view='now',tab='pace',feed='live',sel=null,rsel=null,dock=false,more=false,trail=[],lost=null,wide=false,query='',showOut=false,playing=false,still=false;
+const LAG=238,rm=matchMedia('(prefers-reduced-motion: reduce)');
+const qt=()=>feed==='queue'?t-LAG:t;
+const cache=new Map();
+function put(el,html){if(cache.get(el)===html)return;cache.set(el,html);let a=document.activeElement,k=el.contains(a)&&a.dataset.f,at=k&&a.classList.contains('job')?$$('#rows .job').indexOf(a):-1;el.innerHTML=html;if(k){let n=el.querySelector('[data-f="'+k+'"]');if(n)n.focus({preventScroll:true});else lost={k,at}}}
+const press=(sel,f)=>$$(sel).forEach(b=>b.setAttribute('aria-pressed',String(!!f(b))));
+const group=j=>G[j.type];
+const chapters=[[0,'Falling behind','Behind'],[900,'Catching up','Draining'],[1500,'Cancelled','Cancelled'],[2100,'Empty','Empty'],[2700,'Label gap','Label gap']];
+// One reading of the queue. Starts are compared with arrivals on their own, so a cancellation never counts as pace.
+// One or two jobs are described by what each can do now. A rise only means falling behind when it's more than idle runners could take now.
+function verdict(T){
+let f=flow(T),was=flow(T-600),d=f.to-f.from,st=slots.map(s=>slotState(s,T)),W=waiting(T),idle=st.filter(s=>s.k==='idle').length,open=j=>j.fit.some(s=>st[s.i].k==='idle'),free=slots.filter((s,i)=>st[i].k==='idle'&&W.some(j=>has(j,s))).length,net=f.st-f.arr,it=f.to===1?'it':'them',rc=st.filter(s=>s.k==='recycling').length,due=W.find(j=>match(j,st).rc&&!match(j,st).idle),stuck=W.filter(j=>!j.fit.length).length,can=W.filter(open),held=W.filter(j=>!open(j)),ready=startable(W,st),but=stuck&&stuck<f.to?'<em class="coral">but '+(stuck===1?'one fits':stuck+' fit')+' no runner.</em>':'',k,say;
+if(!f.to){k='empty';say=idle?pl(idle,'runner')+(idle===1?' is':' are')+' idle.':'Every runner is busy.'}
+else if(f.to<3&&!free){k='label';say=due?(f.to===1&&due.fit.length===1?'Its only runner is re-registering.':'A matching runner is re-registering.'):idle?(idle===1?'The idle runner can’t take ':idle+' idle runners can’t take ')+it+'.':'No free runner can take '+it+'.'}
+else if(f.to<3&&W.every(open)){k='ready';say=free===1?'A matching runner is free.':'Matching runners are free.'}
+else if(f.to<3){k='split';say='One has a free runner, '+(stuck?'<em class="coral">one fits none.</em>':'one doesn’t.')}
+else if(d<0&&f.can&&f.can>=net){k='cancel';say=f.can===1?'One was cancelled.':f.can+' were cancelled.'}
+else if(d<0){k='drain';say=but?'Catching up, '+but:f.arr<was.arr&&f.st<=was.st?'Catching up as arrivals ease.':'Runners are catching up.'}
+else if(d>0&&d<=ready){k='level';say='Free runners can take the rise.'}
+else if(d>0){k='behind';say='Runners are falling behind.'}
+else if(f.can&&net<0){k='cancel';say='Level only after '+pl(f.can,'cancellation')+'.'}
+else{k='level';say=but?'Level, '+but:f.arr||f.st?'Runners are keeping level.':'Nothing has moved.'}
+return{...f,was,d,k,say,net,rc,due,open:can,held,ready,busy:st.filter(s=>s.k==='busy').length,idle,free,W,at:st}
+}
+const change=d=>d?(d>0?'Up ':'Down ')+Math.abs(d):'No change';
+// The main reason behind the headline, always computed from the same window
+function reason(T,v){
+let o=v.due||v.W[0],vs=lg(' against the 10 minutes before')+sm('<s> vs 10 min before</s>'),was=' arrivals went from '+v.was.arr+' to '+v.arr+' and starts from '+v.was.st+' to '+v.st+vs+'.';
+if(v.k==='empty')return'<b>Both feeds are current, so this is a real zero.</b>';
+if(v.k==='label'){if(!o.fit.length)return'<b>No runner has every label '+esc(o.name)+' needs.</b>';let b=o.fit.map(s=>v.at[s.i]).filter(s=>s.j),m=match(o,v.at),a=v.at[o.fit[0].i];
+if(m.rc&&m.n===1)return'<b>Only '+o.fit[0].name+' fits '+esc(o.name)+'.</b> It’s re-registering'+lg(' after '+esc(a.p.name))+', so it can’t take a job yet.';
+if(o.fit.length===1&&b.length)return'<b>Only '+o.fit[0].name+' fits '+esc(o.name)+'.</b> It’s been busy for '+dur(T-b[0].j.s)+(b[0].slow?', past its usual p95 of '+dur(b[0].j.p95):'')+'.';return'<b>'+m.n+' runners fit '+esc(o.name)+':</b> '+mix(m)+'.'}
+if(v.k==='ready')return'<b>'+(v.free===1?'One idle runner fits ':v.free+' idle runners fit ')+(v.to===1?esc(o.name):'them')+'.</b> '+(v.to===1?'It’s waited '+dur(T-o.q)+'.':'The oldest has waited '+dur(T-o.q)+'.');
+if(v.k==='split'){let a=v.open[0],b=v.held[0],n=match(a,v.at).idle,m=match(b,v.at),s=b.fit[0],w=s&&v.at[s.i],only=b.fit.length===1;
+return'<b>'+(n===1?'An idle runner fits ':n+' idle runners fit ')+esc(a.name)+'.</b> '+esc(b.name)+(!m.n?' fits none.':only?' needs <u class="nb">'+s.name+'</u>, '+(w.j?'busy for '+dur(T-w.j.s)+(w.slow?lg(', past its p95 of '+dur(w.j.p95)):''):'which is re-registering')+'.':' fits '+m.n+': '+mix(m)+'.')}
+if(v.k==='level'&&v.d>0)return'<b>'+v.ready+' of the '+v.to+' could start on idle runners.</b> The rest are no more than were waiting 10 minutes ago.';
+if(v.k==='behind'){let a=Object.keys(G).map(k=>({k,...flow(T,600,j=>j.type===k)})).sort((x,y)=>(y.to-y.from)-(x.to-x.from)||x.st-y.st),g=a[0],m=[...a].sort((x,y)=>y.to-x.to)[0];
+return'<b>'+G[g.k].n+' grew most, from '+g.from+' to '+g.to+'.</b> '+(g.st?g.arr+' arrived and '+g.st+' started.':'None of its jobs started.')+(m.k!==g.k?' '+G[m.k].n+' has the longest queue, at '+m.to+'.':'')}
+if(v.k==='cancel')return v.d<0?(v.net>0?'<b>Starts beat arrivals by only '+v.net+'.</b> '+(v.can===1?'One more job was':'Another '+v.can+' jobs were')+' cancelled.':'<b>Cancellations account for the whole drop.</b>')+(v.was.st>v.st?' Starts fell from '+v.was.st+' to '+v.st+vs+'.':''):'<b>Starts trailed arrivals by '+-v.net+'.</b>';
+if(v.k==='drain')return'<b>'+(v.arr<v.was.arr&&v.st<=v.was.st?'Demand eased, starts didn’t rise:':'Starts beat arrivals by '+v.net+':')+'</b>'+was;
+return v.arr||v.st?'Starts'+(v.can?' and cancellations':'')+' matched arrivals.':'No job arrived, started or left.'}
+const lg=s=>'<i class="lg">'+s+'</i>',sm=s=>'<i class="sm">'+s+'</i>';
+const lastExit=T=>Math.max(...jobs.flatMap(j=>[j.s,j.x]).filter(v=>v!=null&&v<=T)),lastOut=T=>{let v=lastExit(T);return jobs.find(j=>j.s===v||j.x===v)};
+const cell=(n,w,c)=>'<span class="'+c+'"><b>'+n+'</b> '+w+'</span>',sep=s=>'<u class="lg">'+s+'</u>';
+function lead(){
+let T=qt(),v=verdict(T),o=v.W[0],col={behind:'gold',drain:'teal',cancel:'coral',label:'gold',split:'',ready:'',level:'',empty:'teal'}[v.k];
+let top=(a,c,b)=>'<span class="cnt">'+a+'</span> <span class="'+c+'">'+b+'</span>',none='Nothing'+lg(' is')+' waiting.',head=top(v.to?v.to+' waiting.':none,col,v.say);
+let fl='<b class="dl"><b>'+(v.d?change(v.d):lg('No change')+sm('Level'))+'</b> in 10 min'+lg('utes')+'</b>'+sep('. ')+cell(v.arr,'arrived','gold')+sep(', ')+cell(v.st,'started','teal')+(v.can?sep(', '):'')+cell(v.can,'cancelled',v.can?'coral':'haze zero')+sep('.');
+// Every runner is in exactly one of these counts
+let fin=pl(v.done,'job')+' finished. ',crew=v.busy+lg(v.busy===1?' runner':' runners')+' busy'+(v.rc?', '+v.rc+' re-registering':'')+', '+(v.idle||'none')+' idle',why=reason(T,v),cap=fin+crew+(!v.to||!v.idle?'.':v.free?lg(v.k==='split'||v.k==='ready'?'.':'. '+(v.free===1?'One idle runner':v.free+' idle runners')+' can take a waiting job.')+sm((v.rc?'<s>':'')+', '+v.free+(v.free===1?' fits':' fit')+(v.rc?'</s>':'')+'.'):lg(v.idle===1?'. The idle one doesn’t fit a waiting job.':'. None of the idle ones fits a waiting job.')+sm((v.rc?'<s>':'')+(v.idle===1?', no fit':', none fit')+(v.rc?'</s>':'')+'.'));
+if(feed==='runners'){head=top(v.to?v.to+' waiting.':none,'coral','Runner state is unknown.');why='Runners were last seen at '+clk(t-LAG)+'. Spare slots are unknown until they report again.';cap=fin+'Job times are still live.'}
+if(feed==='queue'){let n=slots.map(s=>slotState(s,t));head=top('Queue unknown.','coral','Last list is '+dur(LAG)+' old.');fl='<p><b>'+(v.to||'None')+(v.to===1?' was':' were')+' waiting at '+clk(T)+'.</b> Later arrivals and starts are missing.</p>';why='<b>This doesn’t mean the queue is empty.</b> Pace since then can’t be measured.';let q=k=>n.filter(s=>s.k===k).length;cap='Runners are still live: '+(mix({busy:q('busy'),rc:q('recycling'),idle:q('idle')}))+'.'}
+put($('#headline'),head);put($('#flow'),fl);put($('#fit'),'<span class="drv">'+why+'</span><span>'+cap+'</span>');
+$('#clock').textContent=clk(t);let ob=$('#oldest');ob.disabled=!o;ob.classList.toggle('quiet',!o);$('#next').disabled=feed==='queue';$('#next').style.opacity=feed==='queue'?.4:1;
+// This line stays put at every depth, so a blocked oldest job can't hide behind a better total
+let q=feed==='queue',z=o?q?['coral','May have left since']:feed==='runners'?['coral','Runner state unknown']:standing(o,v.at):0,l=o||lastOut(T);
+put(ob,o?'<b>'+(q?'Oldest at '+clk(T,false)+', ':'Oldest wait ')+dur(T-o.q)+'</b><span>'+esc(o.name)+', '+esc(o.repo)+'</span><em class="'+z[0]+'">'+z[1]+'</em><kbd aria-hidden="true">V</kbd>':'<b>'+(q?'Queue was clear':'Queue is clear')+'</b><span>Last out, '+esc(l.name)+'</span><em class="haze">'+(l.x!=null?'cancelled ':'started ')+clk(lastExit(T))+'</em>');
+put($('#fresh'),'Simulated. Queue '+(feed==='queue'?'<b class="coral">'+dur(LAG)+' old</b>':'2s old')+', runners '+(feed==='runners'?'<b class="coral">'+dur(LAG)+' old</b>':'3s old'));
+return v}
+function busyRow(s,T=t){let r=slotState(s,T),j=r.j;if(feed==='runners')return'<div class="r"><b>'+s.name+'</b><span>Not known</span><em class="coral">stale</em></div>';
+return'<button data-slot="'+s.i+'" data-f="s'+s.i+'" aria-pressed="'+(rsel===s.i)+'"><b>'+s.name+'</b><span>'+(j?esc(j.name)+', '+esc(j.repo):r.k==='idle'?r.since==null?'Idle (start unknown)':'Idle for '+dur(T-r.since):'Re-registering')+'</span><em class="'+(r.slow?'coral':r.k==='recycling'?'gold':'')+'">'+(j?dur(T-j.s):r.k==='idle'?'idle':'not ready')+'</em></button>'}
+function jobDetail(j){
+let T=qt(),live=waiting(T).includes(j),st=slots.map(s=>slotState(s,T)),h='',old=feed==='queue',sum='',cur=[...slots];
+let need=j.need.map(l=>{cur=cur.filter(s=>s.tags.some(x=>x.toLowerCase()===l.toLowerCase()));return'<span class="'+(cur.length?'':'z')+'">'+runnerTag(l)+'<b>'+cur.length+'</b></span>'}).join('');
+let where=esc(j.repo)+', '+esc(j.branch)+', run '+j.run+(j.tr>1?', attempt '+j.tr:'');
+if(!live)sum=j.x!=null&&j.x<=T?'Cancelled at '+clk(j.x)+' after waiting '+dur(j.x-j.q)+'. No runner picked it up.':j.s!=null&&j.s<=T?(j.e<=T?'Finished at '+clk(j.e)+'. It waited '+dur(j.s-j.q)+' and ran for '+dur(j.e-j.s)+'.':'Started on '+slots[j.slot].name+' at '+clk(j.s)+' after waiting '+dur(j.s-j.q)+'.'):'Not queued yet at this time.';
+else{let is=old?'was':'is',are=old?'were':'are',m=match(j,st),by=jobs.filter(k=>k.type===j.type&&k.q>j.q&&k.s!=null&&k.s<=T&&k.s>j.q).length;
+sum=!j.fit.length?'No visible runner has every label. Freeing a slot won’t start this job. Mint has WebGL on X64, and the ARM64 Linux slots have no WebGL.':feed==='runners'?'Which matching runners are free is unknown while the runner feed is stale.':pl(m.n,'runner')+' '+(m.n===1?'matches':'match')+'. '+(m.n===1?'It '+is+' '+(m.busy?'busy.':m.rc?'re-registering after '+esc(st[j.fit[0].i].p.name)+', so it '+(old?'couldn’t':'can’t')+' take a job yet.':'free.'):m.busy===m.n?'All '+m.n+' '+are+' busy.':mix(m,'free')+'.')+(by?' '+pl(by,'newer job')+' with these labels started first. GitHub doesn’t promise order.':'');
+if(old)sum='<b class="coral">As seen at '+clk(T)+'.</b> '+sum+' This job may have started or left since.'}
+let non=slots.filter(s=>st[s.i].k==='idle'&&!has(j,s));
+h=''+DET+'<div class="top"><div><h3>'+esc(j.name)+'</h3><span class="haze">'+where+'</span></div>'+closer()+'</div><p>'+sum+'</p><div class="need" aria-label="Runners left after each label">'+need+'</div>';
+if(live&&j.fit.length)h+='<div class="occ">'+j.fit.map(s=>busyRow(s,T)).join('')+'</div>';
+if(live&&feed!=='runners'&&non.length&&j.fit.length){let g={};non.forEach(s=>{let k=j.need.filter(l=>!s.tags.some(x=>x.toLowerCase()===l.toLowerCase())).join(', ');(g[k]=g[k]||[]).push(s)});
+let who=a=>hosts.flatMap((n,i)=>{let all=slots.filter(s=>s.host===i),b=a.filter(s=>s.host===i);return b.length>1&&b.length===all.length?(b.length===2?'both ':'all '+b.length+' ')+n+' slots':b.map(s=>s.name)}).join(', ');
+h+='<p class="note">'+pl(non.length,'other runner')+(non.length===1?(old?' was':' is'):(old?' were':' are'))+' idle but '+(old?'didn’t':non.length===1?'doesn’t':'don’t')+' fit.</p><ul class="non">'+Object.entries(g).map(([k,a])=>'<li><b>No '+runnerTags(k.split(", "),false)+'</b> '+who(a)+'</li>').join('')+'</ul>'}
+if(live&&j.name==='Redeploy NAS stack')h+='<p class="note">The bosgame label is deliberate. iMac also has Linux and X64, but it can’t reach the NAS for this deploy. Keep the label.</p>';
+if(live)h+='<p class="note">Queued at '+clk(j.q)+(old?', waiting '+dur(T-j.q)+' by '+clk(T):'')+'. Numbers show runners left after each label. Runner group access is assumed.</p>';
+if(!live&&j.s!=null&&j.s<=T&&j.e>T&&feed!=='runners')h+='<div class="occ">'+busyRow(slots[j.slot],T)+'</div>';
+return h+'</div>'}
+function runnerDetail(){
+if(docked())return jobDetail(jobs[sel]);
+if(rsel==null)return'';let s=slots[rsel],h=s.host,r=slotState(s,t),j=r.j,T=qt(),can=waiting(T).filter(k=>has(k,s)),f=jobs.filter(k=>k.slot===s.i&&within(k.s,t,600)).length;
+let used=jobs.filter(k=>k.slot===s.i&&k.s!=null).reduce((a,k)=>a+Math.max(0,Math.min(k.e,t)-Math.max(k.s,t-600)),0),out=DET+'<div class="top"><div><h3>'+hosts[h]+'</h3><span class="haze">'+runnerTags(s.tags)+'</span></div>'+closer()+'</div>';
+if(feed==='runners')return out+'<p>Last seen at '+clk(t-LAG)+'. Its current job, matches and spare capacity are unknown.</p></div>';
+out+='<div class="occ">'+slots.filter(x=>x.host===h).map(x=>busyRow(x,t)).join('')+'</div>';
+out+='<p><b>'+s.name+'</b> started '+pl(f,'job')+' in the last 10 minutes and was busy '+(used>=600?'throughout':'for '+Math.round(used/6)+'% of them')+'.';
+if(j){let q=t-step(j,t);out+=r.slow?' <span class="coral">'+esc(j.name)+' has run for '+dur(t-j.s)+'. Its usual p95 is '+dur(j.p95)+'.</span> The last step change was '+dur(q)+' ago. '+(q>150?'That’s a reason to check, not proof of a stall.':'It’s still making progress.'):' '+esc(j.name)+' is within its usual p95 of '+dur(j.p95)+'. A step changed '+dur(q)+' ago.'}
+if(r.k==='recycling')out+=' It finished '+esc(r.p.name)+' at '+clk(r.since)+' and is re-registering, so it can’t take a job yet.';
+else out+=' Heartbeat '+(2+s.i%4)+'s ago'+(j?', which shows it’s online, not that the job is moving.':'.');out+='</p>';
+if(held[h])out+='<p class="note">'+held[h][1]+'</p>';
+let old=feed==='queue',link=k=>'<button class="lk" data-job="'+k.id+'" data-f="r'+k.id+'">'+esc(k.name)+(can.some(o=>o!==k&&o.name===k.name)?' '+esc(k.tr>1?'attempt '+k.tr:k.branch==='main'?k.repo:k.branch):'')+' <span>'+dur(T-k.q)+(old?' then':'')+'</span></button>';
+out+='<p>'+(old?'<b class="coral">Current matches are unknown.</b> The last list, at '+clk(T)+', had '+pl(can.length,'waiting job')+' this runner could take. Any of them may have started or left since.':can.length?'<b>'+can.length+' waiting '+(can.length===1?'job matches':'jobs match')+' this runner.</b> '+(r.k==='recycling'?'It has to finish re-registering before it can take one.':r.k==='idle'?'It’s free to take one.':'It takes one at a time.'):r.k==='idle'?'<b>Idle, and no waiting job fits it.</b> More of these slots wouldn’t shorten the queue.':'No waiting job matches this runner.')+'</p>';
+if(can.length)out+='<div class="more">'+(more?can:can.slice(0,3)).map(link).join('')+'</div>'+(can.length>3?'<button class="lk" data-more data-f="more" aria-expanded="'+more+'">'+(more?'Show only the oldest 3':'Show all '+can.length+' matching jobs')+'</button>':'');
+if(r.slow&&t-step(j,t)>150)out+='<button class="lk" data-go="'+(j.name==='UI test suite'?135:2745)+'" data-f="prog">See the next sign of progress</button>';
+return out+'</div>'}
+function rows(){
+let T=qt(),old=feed==='queue',W=waiting(T),s=sel!=null?jobs[sel]:null,q=query.trim().toLowerCase(),hit=j=>!q||[j.name,j.repo,j.branch,...j.need].join(' ').toLowerCase().includes(q),shown=W.filter(hit),st=slots.map(x=>slotState(x,T)),inl=s&&!docked();
+let ex=outside.filter(o=>o[4]<=T&&o[5]>T),c=k=>ex.filter(o=>o[2]===k).length;
+put($('#bt'),old?'Last known list, '+clk(T):q?shown.length+' of '+W.length+' waiting match':'Waiting for your runners');
+$('#bs').textContent=old?'Not a current queue':q?'':ex.length?pl(ex.length,'other')+' not counted':'';
+let row=(j,a)=>{let w=W.includes(j),age=T-j.q,twin=a.some(o=>o!==j&&o.name===j.name&&o.repo===j.repo);return'<button class="job'+(!w?' went':!j.fit.length?' none':'')+(s===j?' on':'')+'" data-job="'+j.id+'" data-f="j'+j.id+'" aria-expanded="'+!!(inl&&s===j)+'"><i style="height:'+Math.round(4+11*Math.min(1,Math.max(0,age)/900))+'px"></i><u class="jn"><b>'+esc(j.name)+'</b><span>'+esc(j.repo)+(twin?' '+esc(j.tr>1?'attempt '+j.tr:j.branch):'')+'</span></u><em>'+(w?dur(age):j.q>T?'not queued yet':j.x!=null&&j.x<=T?'cancelled':j.e<=T?'finished':'started')+'</em></button>'+(inl&&s===j?jobDetail(j):'')};
+let html='<div>',done=0,split=false;
+if(q)html+='<p class="note">'+(shown.length?'':'No waiting job matches “'+esc(query.trim())+'”. ')+'<button class="lk" data-all data-f="all" style="margin-top:0">Show all '+W.length+' waiting</button></p>';
+// A selected job that has left the queue keeps its place on the page, outside every count
+if(s&&!shown.includes(s))html+='<div class="grp"><div class="gh"><b>Selected</b><span>'+(W.includes(s)?'outside this filter':s.q>T?'not in the queue yet':'no longer waiting')+'</span></div>'+row(s,[])+'</div>';
+for(let k of Object.keys(G)){let a=shown.filter(j=>j.type===k);if(!a.length)continue;if(!split&&done&&done>=shown.length/2){html+='</div><div>';split=true}done+=a.length;let fit=a[0].fit,m=match(a[0],st);
+html+='<div class="grp"><div class="gh"><b>'+runnerTags(RAW.L[k])+'</b><span>'+a.length+(old?' then':' waiting')+'</span><span class="'+(!fit.length?'coral':'')+'">'+(!fit.length?'No runner has both':feed==='runners'?'Runner state unknown':old?G[k].s:G[k].s+', '+(m.busy===m.n?(m.n===1?'busy':'all busy'):m.n===1?(m.rc?'re-registering':'free'):mix(m,'free')))+'</span></div>'+a.map(j=>row(j,a)).join('')+'</div>'}
+if(!W.length&&!q)html+='<div class="grp"><p class="haze" style="padding:5px 0 8px">'+(old?'The last list was empty. Jobs may have arrived since '+clk(T)+'.':'The last job left the queue at '+clk(lastExit(T))+'. The queue feed is 2s old.')+'</p></div>';
+if(!split&&done)html+='</div><div>';
+if(ex.length&&!q){let part=[['approval','approval'],['dependency','dependency'],['concurrency','concurrency'],['hosted','hosted'],['unclassified','unclassified']].map(([k,n])=>c(k)&&c(k)+' '+(k==='approval'&&c(k)>1?'approvals':k==='dependency'&&c(k)>1?'dependencies':n)).filter(Boolean).join(', ');
+html+='<div class="grp"><button class="job sum" id="outb" data-out data-f="out" aria-expanded="'+showOut+'"><span><b>Not counted.</b> '+part+'</span><em>'+(showOut?'Hide':'Show')+'</em></button>'+(showOut?'<ul class="exs">'+ex.map(o=>'<li><b>'+o[0]+'</b><span>'+dur(T-o[4])+(old?' then':'')+'</span><span>'+o[1]+'. '+o[3]+'.</span></li>').join('')+'</ul><p class="note" style="padding:5px 0 2px">None of these is confirmed demand on your runners.'+(c('unclassified')?' A strict filter can’t tell whether the unclassified job needs one.':'')+'</p>':'')+'</div>'}
+put($('#rows'),html+'</div>')}
+const units=(n,c='')=>n?'<span class="u '+c+'" aria-hidden="true">'+'<i></i>'.repeat(n)+'</span>':'';
+const median=a=>a.sort((x,y)=>x-y)[Math.floor((a.length-1)/2)];
+const waits=T=>jobs.filter(j=>within(j.s,T,600)).map(j=>j.s-j.q);
+function pace(){
+let T=qt(),v=flow(T),z=flow(T-600),order=['D','B','X','G'],st=slots.map(s=>slotState(s,T)),body='';
+let why=k=>{if(feed==='runners')return'Runner state unknown';let fit=slots.filter(x=>RAW.L[k].every(l=>x.tags.includes(l))),b=fit.filter(x=>st[x.i].k==='busy'),slow=b.find(x=>st[x.i].slow);
+return!fit.length?'No runner has ARM64 and WebGL':slow?'Its one slot has been busy for '+dur(T-st[slow.i].j.s):k==='B'?'Shares its 4 slots with x64 Docker':b.length===fit.length?(fit.length===1?'Its one slot is busy':'All '+fit.length+' busy'):(m=>m.n===1?'Its one slot is '+(m.rc?'re-registering':'idle'):mix(m))(match({fit},st))},then=feed==='queue'?', at '+clk(T,false):'';
+let row=(n,f,w)=>'<tr><td class="n"><b>'+n+'</b></td><td class="n">'+f.from+' → <b class="'+(f.to>f.from?'gold':f.to<f.from?'teal':'')+'">'+f.to+'</b></td><td class="n">'+f.arr+units(f.arr)+'</td><td class="n">'+f.st+units(f.st,'t')+'</td><td class="n">'+f.can+'</td><td class="why haze">'+w+'</td></tr><tr class="wr"><td colspan="5">'+w+then+'</td></tr>';
+for(let k of order)body+=row(G[k].n,flow(T,600,j=>j.type===k),why(k));
+body+=row('Other labels',flow(T,600,j=>!order.includes(j.type)),(x=>x?x.name+' is waiting':'Nothing waiting')(waiting(T).find(j=>!order.includes(j.type))));
+body+=row('All',v,v.done+' jobs finished and freed a slot');
+let a=median(waits(T)),b=median(waits(T-600)),h1=flow(T,300).arr,h0=v.arr-h1,vs=v.arr+v.st+v.done+z.arr+z.st+z.done;
+return'<table><thead><tr><th>Pool</th><th>'+clk(T-600,false)+' → '+clk(T,false)+'</th><th>Arrived</th><th>Started</th><th>Cancelled</th><th class="why">Why'+(then&&' at '+clk(T,false))+'</th></tr></thead><tbody>'+body+'</tbody></table><p style="margin-top:8px;color:#d0e0e7">'+(vs?'Against the 10 minutes before, arrivals went from '+z.arr+' to '+v.arr+', starts from '+z.st+' to '+v.st+' and finishes from '+z.done+' to '+v.done+'. ':'')+(v.arr?h1+' of the '+pl(v.arr,'arrival')+' came in the last 5 minutes. ':'')+(a!=null?'Jobs that started had typically waited <b>'+dur(a)+'</b>'+(b!=null?', against '+dur(b)+' before':'')+'.':'')+'</p>'}
+function spark(T,col){let a=[];for(let i=0;i<=60;i++)a.push(waiting(T-600+i*10).length);let p=a.map((v,i)=>(i*2.05+4)+' '+(48-v*1.9)).join('L');return'<svg viewBox="0 0 132 52" aria-hidden="true"><path d="M4 48.500h124" stroke="#93bfcc55"/><path d="M'+p+'L127 48H4Z" fill="'+col+'2b"/><path d="M'+p+'" fill="none" stroke="'+col+'" stroke-width="2" stroke-linejoin="round"/><circle cx="127" cy="'+(48-a[60]*1.9)+'" r="3" fill="'+col+'"/></svg>'}
+// Follows the same job ids between two times. Nothing here is written by hand.
+function cohort(A,B){let old=waiting(A),W=waiting(B),left=old.filter(j=>W.includes(j)),went=old.filter(j=>j.s!=null&&j.s<=B),cut=old.length-left.length-went.length,at=slots.map(s=>slotState(s,B));
+return'<div class="coh"><p><b>Both queues are '+W.length+' deep, but only '+left.length+' jobs are in both.</b> <span class="teal">'+went.length+' of the '+clk(A,false)+' jobs had started</span> by '+clk(B,false)+(cut?', '+cut+' were cancelled':'')+', and <span class="gold">'+(W.length-left.length)+' newer ones</span> were waiting instead.</p><div class="mk" aria-hidden="true">'+went.map(()=>'<i class="s"></i>').join('')+left.map(j=>'<i class="'+(j.fit.length?'':'z')+'"></i>').join('')+'</div>'+left.map(j=>{let z=standing(j,at);return'<button data-job="'+j.id+'" data-at="'+B+'" data-f="k'+j.id+'"><b>'+esc(j.name)+'</b><span>still waiting at '+clk(B,false)+', '+dur(B-j.q)+'</span><em class="'+z[0]+'">'+z[1]+'</em></button>'}).join('')+'</div>'}
+function compare(){return'<div class="cmp">'+[[0,'Same depth, growing','#ffc27a'],[900,'Same depth, shrinking','#68e8dc'],[1500,'Smaller, but not faster','#ff9a83']].map(([T,n,c])=>{let v=verdict(T);return'<button data-go="'+T+'" data-f="c'+T+'" aria-pressed="'+(t===T)+'"><span><b>'+clk(T,false)+' '+n+'</b>'+v.to+' waiting, '+v.busy+' busy</span>'+spark(T,c)+'<span>'+v.arr+' arrived, '+v.st+' started, '+v.can+' cancelled. '+(T===0?'Arrivals beat starts by '+(v.arr-v.st)+'.':T===900?'Starts beat arrivals by '+v.net+', but both slowed. Arrivals went from '+v.was.arr+' to '+v.arr+', starts from '+v.was.st+' to '+v.st+'.':'Starts account for '+v.st+' of the '+(v.st+v.can)+' exits. One push removed the rest.')+'</span></button>'}).join('')+'</div>'+cohort(0,900)+'<p class="note" style="margin-top:8px">Each curve shows the 10 minutes before that time on one scale. Occupancy alone can’t tell the first two apart.</p>'}
+const insight=[
+[0,'One more Bosgame slot would fit 13 of the 17, one at a time.','Nine x64 Docker jobs and four Bosgame jobs compete for six busy slots. Three Xcode jobs wait on one MacLab slot.','Both groups match a Bosgame slot. An x64 Docker slot without that label would fit only the nine. Neither helps Xcode or the WebGL test.','Bosgame’s fifth slot is held for memory. Also look at UI test suite on MacLab, which is past its usual p95.',8],
+[900,'The queue is draining, except for one job.','12 jobs started and 7 arrived in the last 10 minutes, against 14 and 24 before that. Browser smoke test has waited since 18:13:08 and matches no runner.','Lighter demand explains the drop, not faster runners. More time won’t start the WebGL test. The label set asks for ARM64 and WebGL together, and no host offers both.','Ask whether that test really needs ARM64.',0],
+[1500,'Don’t read this drop as recovery.','Eight schema-v3 jobs were cancelled at 18:34. Five jobs started in 10 minutes, down from 12.','A newer push probably superseded that run. Longer jobs are holding the Bosgame slots.','Compare starts, not queue depth, before calling the fleet healthy.',1],
+[2100,'The queue is clear.','The last waiting job started at 18:47:44. Four runners are busy.','The WebGL test was cancelled, then a new run asking for X64 started on Mint.','Nothing needs attention right now.',0],
+[2700,'One label set has one runner.','Build arm64 needs Linux, ARM64, has-docker and host-mbp. Only mbp-linux-alpha has all of them, and it’s busy.','More x64 runners won’t shorten this wait. A second matching slot would.','Check the job on mbp-linux-alpha. It’s past its usual p95.',6]];
+function ai(){
+if(feed!=='live')return'<div class="say"><h3>Qwen4 is waiting for current data.</h3><p>It won’t explain the fleet from a feed that’s '+dur(LAG)+' old. '+(feed==='queue'?'Runner states are still live, but the job list and its ages are not.':'The job list is still live, but runner states are not.')+'</p><button class="lk" data-feed="live" data-f="fl">Restore the feed</button></div>';
+let i=insight.filter(a=>a[0]<=t).pop();if(!i)return'<div class="say"><h3>No observation yet.</h3><p>The first example was written at 18:15:00.</p></div>';
+let ids=T=>waiting(T).map(j=>j.id)+'|'+running(T).map(j=>j.id),now=ids(t)===ids(i[0]),body='<p><b>Observed.</b> '+i[2]+'</p><p><b>Inferred.</b> '+i[3]+'</p><p><b>Check.</b> '+i[4]+'</p>',a=waiting(i[0]).length,b=waiting(t).length;
+return'<div class="say">'+(now?'<h3>'+i[1]+'</h3>'+body:'<h3>Qwen4 has nothing current to say.</h3><p>Its last note is from '+clk(i[0])+', '+dur(t-i[0])+' ago. Jobs have started, finished or arrived since, and the queue '+(a===b?'is still at '+b:'went from '+a+' to '+b)+'. Don’t act on it without checking.</p><blockquote><h3>At '+clk(i[0])+' it said: '+i[1]+'</h3>'+body+'</blockquote>')+(now?'<button class="lk" data-slot="'+i[5]+'" data-f="ai">Inspect '+slots[i[5]].name+'</button>':'<button class="lk" data-go="'+i[0]+'" data-f="aig">Go back to '+clk(i[0])+'</button>')+'<button class="lk" data-view="model" data-f="aim">Open the ARM64 slot experiment</button><p class="note">Example text'+(now?', written for '+clk(i[0]):'')+'. Qwen4 runs locally on Mint. It can’t see runner group access or job logs.</p></div>'}
+function panel(){press('#tabs button',b=>b.dataset.tab===tab);put($('#panel'),tab==='pace'?pace():tab==='cmp'?compare():ai());let T=qt();$('#tabnote').textContent=tab==='pace'?'10 minutes to '+clk(T,false)+' AEDT':tab==='cmp'?'Select a row to go there':'Local model, example text'}
+
+// Drawing
+let c,D=2,S=1,W=0,H=0,AX=.47,hits=[],lights=[],spins=[],curves={},lay={};
+const floor=$('#floor'),fx=floor.getContext('2d'),base=document.createElement('canvas'),bx=base.getContext('2d'),tide=$('#tide'),tx=tide.getContext('2d');
+const lg2=(x,y,a,b,st)=>{let g=c.createLinearGradient(x,y,a,b);st.forEach(s=>g.addColorStop(s[0],s[1]));return g};
+function glow(x,y,rx,ry,col){c.save();c.translate(x,y);c.scale(rx,ry);let g=c.createRadialGradient(0,0,0,0,0,1);g.addColorStop(0,col);g.addColorStop(1,'#0000');c.fillStyle=g;c.fillRect(-1,-1,2,2);c.restore()}
+function poly(p,f,s,w=.8,close=true){c.beginPath();p.forEach((a,i)=>i?c.lineTo(a[0],a[1]):c.moveTo(a[0],a[1]));if(close)c.closePath();if(f){c.fillStyle=f;c.fill()}if(s){c.strokeStyle=s;c.lineWidth=w;c.stroke()}}
+const line=(a,b,s,w=1)=>poly([a,b],null,s,w,false);
+function dot(x,y,r,f){c.beginPath();c.arc(x,y,r,0,TAU);c.fillStyle=f;c.fill()}
+const P=(x,z,h=0)=>[(x*Math.cos(AX)-z*Math.sin(AX))*S,((x*Math.sin(AX)+z*Math.cos(AX))*.54-h)*S];
+function ring(x,z,y,w,d,b=0){let X=w/2,Z=d/2;return[[-X+b,-Z],[X-b,-Z],[X,-Z+b],[X,Z-b],[X-b,Z],[-X+b,Z],[-X,Z-b],[-X,-Z+b]].map(([i,j])=>P(x+i,z+j,y))}
+function walls(x,z,w,d,b,y0,y1,fill,edge,ew=.6){let a=ring(x,z,y1,w,d,b),e=ring(x,z,y0,w,d,b);for(let k=1;k<=5;k++)poly([a[k],a[k+1],e[k+1],e[k]],fill(k,a[k],e[k],a[k+1]),edge,ew);return[a,e]}
+function deck(w,d,hot){
+let sh=['','#4d6c80','#1d3646','#567386','#17303f','#2a4657'];
+glow(0,20*S,w*.95*S,d*.5*S,'#01040ae0');glow(0,6*S,w*.95*S,d*.52*S,hot||'#3ce7e01e');
+walls(0,0,w+4,d+4,5,-13,-6,(k,a,e)=>lg2(0,a[1],0,e[1],[[0,sh[k]],[1,'#060d16']]),'#7ba0b455');
+let[a]=walls(0,0,w,d,4,-6,0,(k,a,e)=>lg2(0,a[1],0,e[1]+.01,[[0,sh[k]],[.5,'#1c3242'],[1,'#0a1521']]),'#8db4c755');
+poly(a,lg2(a[6][0],a[6][1],a[2][0],a[2][1],[[0,'#3f5e72'],[.25,'#1d3343'],[.75,'#12222f'],[1,'#38566a']]),'#a5c9d9b0',.9);
+poly(ring(0,0,.2,w-6,d-6,3),'#0f202d','#7ea5b84d',.6);
+for(let i=0;i<4;i++)line(P(-w/2+10+i*5,d/2,-2),P(-w/2+12+i*5,d/2,-2),i?'#8db4c777':'#9ffff2',1.3*S)}
+let cx0=0,cy0=0;
+function slab(x,h,o){
+c.save();c.globalAlpha*=o.dim?.26:1;let w=5.500,d=30,lift=o.on?7:0,y0=2+lift,y1=y0+h,q=P(x,0,1),v=clamp(o.age/900,0,1);
+if(!o.none)glow(q[0]+3*S,q[1]+2*S,21*S,12*S,o.on?'#ffc977cc':'rgba(255,164,66,'+(.2+.32*v)+')');
+let top=o.on?'#fff8e4':v>.6?'#ffe9c0':'#ffd08d',mid=o.on?'#ffcf85':v>.6?'#ffb350':'#dd8f3d',low=v>.6?'#a8541a':'#7a4119';
+let[a,e]=walls(x,0,w,d,.8,y0,y1,(k,a,e)=>o.none?(k===2?'#ff9a8312':'#ff9a8324'):lg2(0,a[1],0,e[1],[[0,top],[.08,mid],[.6,k===2?low+'e8':mid],[1,k===2?'#e58d3b':low]]),o.none?'#ff9a83':'#ffe7bdb8',o.none?1.1:.7);
+if(!o.none){for(let j=1;j<4;j++){let u=j/4;line([a[2][0]+(a[3][0]-a[2][0])*u,a[2][1]+(a[3][1]-a[2][1])*u+2],[e[2][0]+(e[3][0]-e[2][0])*u,e[2][1]+(e[3][1]-e[2][1])*u-1],'#fff3d52b',.7)}}
+poly(a,o.none?'#ff9a8344':top,o.none?'#ffc4b4':'#fffaf0',.8);c.restore();
+hits.push({job:o.id,x:cx0+q[0],y:cy0+q[1]-(h/2+lift)*S,rx:8*S,ry:(h/2+12)*S})}
+// Machines sit in two columns with open floor channels between the rows. Rails only ever use those channels.
+// The compact layout ends at 719 px, as in the style sheet
+const compact=()=>$('#relay').clientWidth<720;
+function layout(){let n=compact();S=n?clamp(W/590,.5,.68):Math.min(1.24,W/860,H/350);
+let up=n?34:0,drop=n?12:0,free=H-(94+118+98)*S-3*up-2-drop,y1=2+up+drop+60*S+(n?0:free*.05),c1=y1+35*S+free*.17,y2=y1+34*S+free*.34+up+71*S+(n?8:0),y3=y2+47*S+free*.16+up+61*S+(n?3:0),c3=y3+38*S+free*.2;
+let A=n?.632:W<1000?.548:.56,B=n?.868:W<1000?.805:.83,x=n?.372:.378;
+let l4=H-(n?24:26*S),l3=l4-(n?95:Math.max(79*S,64)),l1=n?l4-285:y1+10*S,ls=[l1,l1+(l4-l1)/3,l1+(l4-l1)*2/3,l4],card=null;
+if(n){let g=W<350?5:7,w=A*W-65.4*S-25-7,h=(H-4-3*g)/4;card={x:7,w,h,y:[0,1,2,3].map(i=>2+i*(h+g))};ls=card.y.map(y=>y+h-13*S-3)}
+lay={n,c1,c3,card,hosts:[[A,y1],[A,y2],[B,y1],[B,y3],[A,y3],[B,y2]].map(([a,y])=>[a*W,y]),lanes:ls.map(y=>[n?card.x+card.w-18*S-4:x*W,y])}}
+const bez=(p,u)=>{let m=1-u;return[0,1].map(k=>m*m*m*p[0][k]+3*m*m*u*p[1][k]+3*m*u*u*p[2][k]+u*u*u*p[3][k])};
+const lanesOf=T=>{let w=waiting(T),r=w.filter(j=>!'DBX'.includes(j.type));return[w.filter(j=>j.type==='D'),w.filter(j=>j.type==='B'),w.filter(j=>j.type==='X'),r]};
+const compat={D:[0,1,2],B:[1],X:[4],G:[],A:[3],I:[5],N:[3],M:[4],W:[0]};
+// Smooth path through waypoints, flat at each one, sampled so marks and pickups can sit exactly on it
+function path(l,h){let[lx,ly]=lay.lanes[l],[hx,hy]=lay.hosts[h],s=lay.hosts[h===2?0:4],w=[[lx+11*S,ly+(h===0?-1:h===1&&l===0?6:3)*S]],in_=(h===1?60:h===0||h===2?36:56)*S;
+if(h===2)w.push([s[0]-26*S,lay.c1],[s[0]+34*S,lay.c1]);else if(l===3&&(h===3||h===5))w.push([s[0]-40*S,lay.c3],[h===5&&!lay.n?hx-in_-15*S:s[0]+44*S,lay.c3]);
+w.push([hx-in_,hy+(h===1?(l===0?-3:9):h===0?5:9)*S]);
+// On a phone, long drops use the open channel between the bays and the runners
+if(lay.n&&w.length===2&&Math.abs(w[1][1]-w[0][1])>40){let q=lay.card.x+lay.card.w+14,p=[];for(let j=0;j<=40;j++)p.push(bez([w[0],[q,w[0][1]],[q,w[1][1]],w[1]],j/40));return measure(p)}
+let p=[];for(let i=0;i<w.length-1;i++){let a=w[i],b=w[i+1],k=(b[0]-a[0])*.5,q=[a,[a[0]+k,a[1]],[b[0]-k,b[1]],b];for(let j=i?1:0;j<=20;j++)p.push(bez(q,j/20))}
+return measure(p)}
+function measure(p){let len=[0];for(let i=1;i<p.length;i++)len.push(len[i-1]+Math.hypot(p[i][0]-p[i-1][0],p[i][1]-p[i-1][1]));return{p,len,L:len.at(-1)}}
+function along(r,d){d=clamp(d,0,r.L);let i=1;while(i<r.len.length-1&&r.len[i]<d)i++;let a=r.p[i-1],b=r.p[i],u=(d-r.len[i-1])/(r.len[i]-r.len[i-1]||1),n=Math.hypot(b[0]-a[0],b[1]-a[1])||1;return[a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u,(b[0]-a[0])/n,(b[1]-a[1])/n]}
+function rail(r,col,o){c.save();for(let j=-2;j<=2;j++){let y=j*2.5*S;c.beginPath();r.p.forEach((a,i)=>{let[x,z,dx,dy]=along(r,r.len[i]);c[i?'lineTo':'moveTo'](x-dy*y,z+dx*y)});c.strokeStyle=col+(o.hot?(j?'a0':'ff'):o.dim?'1a':(j%2?'40':'70'));c.lineWidth=(o.hot&&!j?1.8:.9);if(o.hot&&!j){c.shadowColor=col;c.shadowBlur=10}c.stroke();c.shadowBlur=0}
+// One lit mark per start in the last ten minutes, stacked back from the runner that took it
+for(let i=0;i<o.n;i++){let gap=Math.min(8*S,(r.L-26*S)/Math.max(1,o.n)),[x,y,dx,dy]=along(r,r.L-8*S-i*gap),h=6.6*S;c.strokeStyle=o.dim?'#68e8dc55':'#a6fff5';c.lineWidth=2.5*S;if(!o.dim){c.shadowColor='#35ecdb';c.shadowBlur=9}c.beginPath();c.moveTo(x+dy*h,y-dx*h);c.lineTo(x-dy*h,y+dx*h);c.stroke();c.shadowBlur=0}c.restore()}
+function drawScene(){
+c=bx;c.setTransform(D,0,0,D,0,0);c.clearRect(0,0,W,H);c.lineJoin=c.lineCap='round';hits=[];lights=[];spins=[];
+let T=qt(),L=lanesOf(T),j=sel!=null?jobs[sel]:null,liveSel=j&&waiting(T).includes(j)?j:null,r=rsel!=null?slots[rsel]:null,rs=j&&!liveSel&&j.s!=null&&j.s<=T&&j.e>T?slots[j.slot]:null,any=liveSel||r||rs,st=slots.map(s=>feed==='runners'?{k:'unknown'}:slotState(s,t));
+// Floor grid, in the same projection as the hardware
+c.save();for(let i=-14;i<=14;i++){let g=46,o=[W*.55,H*.52];for(let f of[[P(i*g,-900),P(i*g,900)],[P(-900,i*g),P(900,i*g)]])line([o[0]+f[0][0],o[1]+f[0][1]],[o[0]+f[1][0],o[1]+f[1][1]],'#a6d6e50f',.7)}
+c.globalCompositeOperation='destination-in';c.fillStyle=lg2(0,0,0,H,[[0,'#0000'],[.2,'#000'],[.85,'#000'],[1,'#0000']]);c.fillRect(0,0,W,H);c.restore();
+if(lay.n)L.forEach((a,l)=>{let q=lay.card,y=q.y[l],bad=a.length&&a.every(x=>!x.fit.length),on=(liveSel&&a.includes(liveSel))||(r&&a.some(x=>has(x,r))),e=!a.length;c.save();c.globalAlpha=any&&!on?.45:1;c.beginPath();c.roundRect(q.x,y,q.w,q.h,9);c.fillStyle=lg2(q.x,0,q.x+q.w,0,e?[[0,'#a9e3f008'],[1,'#a9e3f003']]:[[0,bad?'#ff9a831a':'#ffc27a17'],[.7,'#a9e3f00b'],[1,'#a9e3f006']]);c.fill();c.strokeStyle=on?'#ffd292aa':e?'#93bfcc1c':'#93bfcc38';c.lineWidth=1;c.stroke();
+if(!e){c.beginPath();c.roundRect(q.x,y+9,2.5,q.h-18,1.2);c.fillStyle=bad?'#ff9a83':'#ffc27a';c.fill()}c.restore()});
+// Rails run only where a waiting lane and a runner share every label
+let kinds=[['D'],['B'],['X'],[...new Set(L[3].map(a=>a.type))]];
+kinds.forEach((ks,l)=>ks.forEach(k=>compat[k].forEach(h=>{let n=L[l].filter(a=>a.type===k).length,fits=slots.filter(s=>s.host===h&&RAW.L[k].every(x=>s.tags.includes(x))),free=fits.some(s=>st[s.i].k==='idle'),hot=(liveSel&&liveSel.type===k)||(r&&n&&fits.includes(r));
+let st10=feed==='queue'?0:jobs.filter(q=>q.type===k&&q.s!=null&&within(q.s,T,600)&&slots[q.slot].host===h).length;rail(path(l,h),feed!=='live'?'#8fa9b8':n?(free?'#68e8dc':'#ffb866'):'#79c3d2',{hot,dim:(any&&!hot)||(!n&&!st10)||feed!=='live',n:st10})})));
+// Lanes and waiting slabs. A long queue closes up so it never reaches the lane text
+L.forEach((a,l)=>{let[x,y]=lay.lanes[l],len=Math.max(a.length,l===0?6:3),sp=Math.min(14,(lay.n?(W<350?86:92):W<1000?112:150)/len);c.save();c.translate(x,y);cx0=x;cy0=y;
+let mid=-(len-1)*sp/2;walls(mid,0,len*sp+8,38,3,-4,0,()=>'#102533','#7fa6b944');poly(ring(mid,0,0,len*sp+8,38,3),'#0c1c28d0','#86aec05c',.8);
+for(let i=0;i<len;i++)line(P(-i*sp,-15,.4),P(-i*sp,15,.4),'#9cc7d429',.8);
+let nofit=l===3&&a.length&&a.every(q=>!q.fit.length);
+for(let i=a.length-1;i>=0;i--){let q=a[i],age=T-q.q,on=liveSel===q,can=r?has(q,r):true;slab(-i*sp,8+(lay.n?(W<350?22:24):44)*clamp(age/900,0,1),{age,on,id:q.id,none:!q.fit.length,dim:feed==='queue'||(liveSel&&!on&&q.type!==liveSel.type)||(r&&!can)||rs})}
+if(nofit){let e=[14*S,4*S],f=[(lay.n?58:52)*S,(lay.n?4:12)*S];c.setLineDash([4,4]);line(e,f,'#ff9a83',1.4);c.setLineDash([]);line([f[0]-4*S,f[1]-4*S],[f[0]+4*S,f[1]+4*S],'#ff9a83',2);line([f[0]-4*S,f[1]+4*S],[f[0]+4*S,f[1]-4*S],'#ff9a83',2)}
+c.restore()});
+// Hosts
+lay.hosts.forEach(([x,y],h)=>{let my=slots.filter(s=>s.host===h),four=my.length===4,one=my.length===1,lit=s=>(liveSel&&has(liveSel,s))||r===s||rs===s;c.save();c.translate(x,y);cx0=x;cy0=y;
+let away=any&&!my.some(lit);c.globalAlpha=away?.5:1;
+deck(one?58:four?100:98,one?58:four?92:52,my.some(lit)?'#ffb86640':null);
+let at=four?[[-23,-21],[23,-21],[-23,21],[23,21]]:one?[[0,0]]:[[-23,0],[23,0]];
+my.map((s,i)=>({s,a:at[i]})).sort((p,q)=>P(...p.a)[1]-P(...q.a)[1]).forEach(({s,a})=>{let u=st[s.i],e=u.j?t-u.j.s:0,rise=u.j&&playing?clamp((t-u.j.s)/12,.15,1):1;
+machineModel(s.name,a[0],a[1],(one?53:39)*rise,{k:u.k,slow:u.slow,fill:u.j?e/u.j.p95:0,lit:lit(s),dim:any&&!lit(s)});let p=P(...a,18);hits.unshift({slot:s.i,x:x+p[0],y:y+p[1],rx:19*S,ry:30*S})});c.restore()});
+// Jobs that were just picked up travel along their rail
+curves=[];if(feed==='live')jobs.forEach(q=>{if(q.s!=null&&t-q.s>=0&&t-q.s<14){let l='DBX'.indexOf(q.type);curves.push([path(l<0?3:l,slots[q.slot].host),(t-q.s)/14])}});
+dirty=false}
+let dirty=true,lastPaint=0;
+function paint(now){if(!W||view!=='now')return;if(dirty)drawScene();c=fx;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,floor.width,floor.height);c.drawImage(base,0,0);c.setTransform(D,0,0,D,0,0);
+for(let[p,u]of curves){for(let i=0;i<7;i++){let q=along(p,p.L*clamp(u-i*.035,0,1));glow(q[0],q[1]-4*S,(15-i)*S,(9-i)*S,i?'#68e8dc30':'#c9fff8cc')}let q=along(p,p.L*u);dot(q[0],q[1]-4*S,3*S,'#fff')}
+if(!rm.matches&&!still)spins.forEach(([x,y,a,b])=>{let u=now*.0028;c.beginPath();c.ellipse(x,y,a,b,0,u,u+1.5);c.strokeStyle='#fff0d2';c.lineWidth=2.4*S;c.shadowColor='#ffb35f';c.shadowBlur=8;c.stroke();c.shadowBlur=0});
+if(!rm.matches&&!still&&feed!=='runners')lights.forEach(([a,b,x,y,slow],i)=>{let u=(now*.00034+i*.37)%1.5;if(u>1)return;let q=[x+a[0]+(b[0]-a[0])*u,y+a[1]+(b[1]-a[1])*u];glow(q[0],q[1],7*S,8*S,slow?'#ffe3cfb0':'#e4fffcb0')})}
+// Widest line of a runner label, in the fonts it's drawn with
+const wide1=h=>{tx.save();let w=h.split(/<br>|<\/b>/).map(l=>{let b=l.startsWith('<b>');tx.font=(b?'600 13.5':'500 12')+'px "Avenir Next",Avenir,system-ui,sans-serif';return tx.measureText(l.replace(/<[^>]+>/g,'')).width});tx.restore();return Math.ceil(Math.max(...w))};
+function labels(){
+let T=qt(),L=lanesOf(T),j=sel!=null&&waiting(T).includes(jobs[sel])?jobs[sel]:null,r=rsel!=null?slots[rsel]:null,h='';
+let W2=W<1000,qm=feed==='queue';
+L.forEach((a,l)=>{let[x,y]=lay.lanes[l],k=l<3?'DBX'[l]:a[0]?a[0].type:null,nk=k?G[k].n:'Other labels';let o=a[0],off=(j&&j.type!==k)||(r&&!a.some(q=>has(q,r))),f=flow(T,600,q=>k?q.type===k:!'DBX'.includes(q.type)),d=f.to-f.from,xs=W<375,own=a.filter(q=>q.type===k).length,mixd=a.length-own;
+let moved=qm?'Pace since is unknown':(!f.arr&&!f.st&&!f.can)?'No change in 10 min':f.can?(W2?'':f.arr+' arrived, ')+(f.st?'<em class="teal">'+f.st+' started</em>':'none started')+', <em class="coral">'+f.can+' cancelled</em>':(d?change(d)+'. ':'')+f.arr+(W2?' in, ':' arrived, ')+(f.st?'<em class="teal">'+f.st+' started</em>':'<em class="'+(f.arr?'coral':'')+'">none started</em>');
+let col=o&&(o.fit.length?'gold':'coral'),name=o?'<u>'+esc(o.name)+'</u>':'',wait=o?dur(T-o.q)+(qm?' then':''):'',pool='<span>'+(!o||o.fit.length||qm?moved:'<em class="coral">No runner fits</em>'+(mixd?', +'+mixd+' '+(lay.n?'more':G[a.find(q=>q.type!==k).type].n):W2?'':'. '+moved.replace(/^Up \d+\. /,'')))+'</span>';
+let pos=lay.n?'left:'+(lay.card.x+4)+'px;top:'+(lay.card.y[l]+1)+'px;width:'+(lay.card.w-5)+'px':'left:'+(W<1000?14:16)+'px;top:'+(y-40)+'px';
+h+=o?'<button class="lab ln'+(off?' off':'')+'" style="'+pos+'" data-job="'+o.id+'" data-f="l'+l+'" aria-label="'+G[k].n+', '+own+(qm?' waiting at '+clk(T):' waiting')+'. '+f.st+' started'+(f.can?' and '+f.can+' cancelled':'')+' in 10 minutes. Inspect the oldest, '+esc(o.name)+'"><b>'+G[k].n+'</b> '+own+(qm?' then':xs?'':' waiting')+(lay.n?pool+'<span class="nm">'+name+'</span><span class="wt '+col+'">'+wait+'</span>':'<span class="nm">'+name+' <em class="'+col+'">'+wait+'</em></span>'+pool)+'</button>':'<div class="lab off" style="'+pos+'"><b>'+nk+'</b> '+(xs?'0':'none')+(qm?' then':xs?'':' waiting')+'<span>'+moved+'</span></div>'});
+hosts.forEach((n,i)=>{let[x,y]=lay.hosts[i],my=slots.filter(s=>s.host===i),st=my.map(s=>slotState(s,t)),b=st.filter(s=>s.k==='busy').length,d=st.filter(s=>s.k==='idle').length,rc=st.length-b-d,slow=st.find(s=>s.slow),fit=j&&my.some(s=>has(j,s));
+let sub=feed==='runners'?'<em class="coral">'+(lay.n?'unknown':'last seen '+clk(t-LAG,false))+'</em>':slow?'<em class="coral">slow, '+dur(t-slow.j.s).replace(/ \d+s$/,'')+'</em>'+(d&&!lay.n?', '+d+' idle':rc&&!lay.n?', '+rc+' re-registering':''):[b&&b+' busy',rc&&rc+' re-registering',d&&d+' idle',!lay.n&&held[i]&&held[i][0]+' held'].filter(Boolean).join(', ').replace(/^([^,]+, [^,]+), /,'$1<br>');if(rc&&st.length>rc&&feed!=='runners'&&!(slow&&lay.n))sub=[slow?'<em class="coral">slow, '+dur(t-slow.j.s).replace(/ \d+s$/,'')+'</em>':b&&b+' busy',d&&d+' idle'].filter(Boolean).join(', ')+',<br>'+rc+' re-registering'+(!lay.n&&held[i]?', '+held[i][0]+' held':'');
+if(!lay.n&&x<W/2+W*.15&&x+(my.length===4?53:my.length===1?25:42)*S+wide1('<b>'+n+'</b>'+sub)>lay.hosts[2][0]-50*S)sub=sub.replace(/, ([^,]+)$/,',<br>$1');
+let pick=(slow?my[st.indexOf(slow)]:my.find((s,q)=>st[q].k==='busy')||my[0]).i,off=(j&&!fit)||(r&&r.host!==i),four=my.length===4,one=my.length===1;
+let pos=lay.n?'left:'+clamp(x,44,W-42)+'px;bottom:'+(H-y+(four?71:60)*S+2)+'px':'left:'+Math.min(x+(four?53:one?25:42)*S,W-22-wide1('<b>'+n+'</b>'+sub))+'px;top:'+(y-(four?70:58)*S)+'px';
+h+='<button class="lab h'+(lay.n?' up':'')+(off?' off':'')+(r&&r.host===i?' on':'')+'" style="'+pos+'" data-slot="'+pick+'" data-f="h'+i+'" aria-label="'+n+', '+sub.replace(/<[^>]+>/g,'')+'. Inspect runners"><b>'+n+'</b>'+sub+'</button>'});
+put($('#labels'),h);floor.setAttribute('aria-label','Waiting jobs on the left in four lanes, runners on the right. '+waiting(T).length+(qm?' waiting in the last list, from '+clk(T):' waiting')+'. Lit marks on a rail count starts in the last 10 minutes. Every job and runner shown here is also a button on this page.')}
+function drawTide(){
+let w=tide.clientWidth,h=tide.clientHeight;if(!w)return;tide.width=w*D;tide.height=h*D;c=tx;c.setTransform(D,0,0,D,0,0);
+let t0=-1200,t1=3060,n=compact(),l=n?20:24,X=v=>l+(v-t0)/(t1-t0)*(w-l-4),y0=h-(n?32:36),mx=29,Y=v=>y0-v/mx*(y0-8),T=qt(),t2=T-600,cut=t2<t0,wa=X(Math.max(t0,t2)),wb=X(T),gone=feed==='queue',m0=y0+(n?14:18);plot={l,w:w-l-4,t0,t1};
+let big='600 13px "Avenir Next",Avenir,system-ui,sans-serif',small='500 11px "Avenir Next",Avenir,system-ui,sans-serif',a=waiting(t2).length,b=waiting(T).length;c.lineJoin='round';
+// Every text on the chart gets a free seat first: clear of the axis numbers, both clock lines, the edges and each other.
+let taken=[[0,0,l-5,h]],seats=[],seat=(font,col,list)=>{c.font=font;for(let[s,x,y,al]of list){let q=c.measureText(s).width,o=al?x-q:x,r=font===big?[o-4,y-12,o+q+4,y+5]:[o-2,y-10,o+q+2,y+4];if(r[0]<0||r[1]<0||r[2]>w||r[3]>y0+3||taken.some(k=>r[0]<k[2]&&k[0]<r[2]&&r[1]<k[3]&&k[1]<r[3]))continue;taken.push(r);seats.push([font,col,s,o,y,r]);return true}},line1=v=>[v-2,0,v+2,m0];
+taken.push(line1(wb));if(gone)taken.push(line1(X(t)));
+// The current count sits right of the clock line, or left of it at the end of the replay
+{let s=b+(gone?' at '+clk(T,false):n?'':' waiting'),low=clamp(Y(b)+22,15,y0-7),high=clamp(Y(b)-9,15,y0-7),flat=false;for(let v=T;v<t2+600+70/plot.w*(t1-t0)&&v<t1;v+=15)flat||=Math.abs(Y(waiting(v).length)-Y(b))<16;let ys=T<t1-600&&flat?[low,high]:[high,low],g=X(t);
+seat(big,'#fff',[...ys.map(y=>[s,wb+9,y]),...(gone?[...ys.map(y=>[s,g+7,y])]:[]),...ys.map(y=>[s,wb-9,y,1]),...ys.map(y=>[String(b),wb-9,y,1])])}
+// The count 10 minutes earlier sits left of the window, or inside it when the axis is in the way. If that moment is before the chart begins, it says so.
+{let y=Math.max(14,Y(a)-8),into=s=>{c.font=big;let q=c.measureText(s).width,m=Y(a);for(let x=wa;x<=wa+q+10&&x<wb;x++)m=Math.min(m,Y(waiting(t0+(x-l)/plot.w*(t1-t0)).length));return Math.max(14,m-7)},full=a+' at '+clk(t2,false),up=[0,17,34,51];
+seat(big,'#ffdcaa',cut?[...up.map(d=>[full,l+5,into(full)-d]),...up.map(d=>['‹'+a,l+3,into('‹'+a)-d])]:[[String(a),wa-7,y,1],[String(a),wa+6,into(String(a))],...up.map(d=>[String(a),wa-7,y-d,1]),...up.map(d=>[String(a),wa+6,y-d])])}
+if(gone){let g=X(t),s='no queue data since '+clk(T,false),ys=[11,26,41];seat(small,'#ff9a83',[...(n?[]:ys.map(y=>[s,g+7,y])),...ys.map(y=>['no data',g+7,y]),...(n?[]:ys.map(y=>[s+' ›',wb-7,y,1])),...ys.map(y=>['no data ›',wb-7,y,1])])}
+else if(T<t1){c.font=small;let s=n?'later in replay':'later in this recorded replay';if(w-wb>c.measureText(s).width+(n?60:110))seat(small,'#a9c0cd',[[s,w-5,11,1]])}
+if(wa-34>l+3+(n?36:70)||wa<=l)seat(small,'#a9c0cd',[[n?'before':'before replay',l+3,11]]);
+c.font=small;for(let v of[0,10,20]){line([l,Y(v)],[w-4,Y(v)],v?'#93bfcc1f':'#93bfcc66',1);c.fillStyle='#94adbb';c.textAlign='right';c.fillText(v,l-6,Y(v)+4)}
+let pts=(a,b)=>{let p=[],q=waiting(a).length;p.push([X(a),Y(q)]);[...new Set(jobs.flatMap(j=>[j.q,j.s??j.x]))].filter(v=>v>a&&v<=b).sort((x,y)=>x-y).forEach(v=>{p.push([X(v),Y(q)]);q=waiting(v).length;p.push([X(v),Y(q)])});p.push([X(b),Y(q)]);return p};
+let past=pts(t0,T),next=pts(T,t1);
+// Everything right of the clock is the rest of a recording. Everything left of 18:05 is background the clock can't reach.
+if(T<t1&&!gone){c.setLineDash([3,2.5]);poly(next,null,'#b4d0de8c',1,false);c.setLineDash([])}
+{let e=X(-600);c.save();c.beginPath();c.rect(l,3,e-l,y0-3);c.clip();for(let x=l-h;x<e;x+=6)line([x,y0],[x+h,y0-h],'#93bfcc17',1);c.restore();line([e,3],[e,y0],'#93bfcc66',1)}
+if(gone){let g=X(t);c.save();c.beginPath();c.rect(wb,4,g-wb,h-20);c.clip();for(let x=wb-h;x<g;x+=7)line([x,h],[x+h,0],'#ff9a8355',1);c.restore();line([g,4],[g,h-16],'#ff9a83',1)}
+c.fillStyle=lg2(0,8,0,h,[[0,'#ffc27a22'],[.7,'#ffc27a0c'],[1,'#ffc27a05']]);c.fillRect(wa,4,wb-wa,h-5);
+poly([...past,[wb,y0],[X(t0),y0]],lg2(0,8,0,y0,[[0,'#ffb35f77'],[1,'#ffb35f0a']]));poly(past,null,'#f0a95a',1.4,false);
+let win=pts(Math.max(t0,t2),T);poly([...win,[wb,y0],[wa,y0]],lg2(0,8,0,y0,[[0,'#ffc981aa'],[1,'#ffb35f16']]));c.shadowColor='#ffb35f';c.shadowBlur=9;poly(win,null,'#ffd9a3',2.2,false);c.shadowBlur=0;
+// Per-minute arrivals above starts and cancellations
+let u=n?2:2.8,bw=Math.max(1.6,(X(60)-X(0))*.33);
+for(let m=t0;m<t1;m+=60){let a=jobs.filter(j=>j.q>m&&j.q<=m+60&&j.q<=T).length,s=jobs.filter(j=>j.s>m&&j.s<=m+60&&j.s!=null&&j.s<=T).length,x=jobs.filter(j=>j.x!=null&&j.x>m&&j.x<=m+60&&j.x<=T).length,q=X(m+30);c.fillStyle='#ffc27a';if(a)c.fillRect(q-bw,m0-a*u,bw,a*u);c.fillStyle='#68e8dc';if(s)c.fillRect(q+.4,m0-s*u,bw,s*u);if(x){c.strokeStyle='#ff9a83';c.lineWidth=1;c.strokeRect(q+bw+1,m0-x*u,bw,x*u)}}
+line([l,m0+.5],[w-4,m0+.5],'#93bfcc40',1);
+if(!cut)dot(wa,Y(a),2.6,'#ffe2b8');line([wb,4],[wb,m0+3],'#fff',1.2);dot(wb,Y(b),4.4,'#fff6e2');
+c.textAlign='left';for(let[font,,,,,r]of seats)if(font===big){c.fillStyle='#0c2231d8';c.beginPath();c.roundRect(r[0],r[1],r[2]-r[0],r[3]-r[1],4);c.fill()}
+for(let[font,col,s,x,y]of seats){c.font=font;c.fillStyle=col;c.fillText(s,x,y)}
+c.font=small;c.textAlign='center';let ty=h-4,px=clamp(X(t),l+12,w-19);for(let m=-1200;m<=(n?2400:3000);m+=600){if(Math.abs(X(m)-px)<36||X(m)+15>w)continue;c.fillStyle='#a3bac8';c.fillText(clk(m,false),X(m),ty)}
+// The grip carries the exact replay time, on the same scale as the ticks
+c.fillStyle='#eef8fa';c.beginPath();c.roundRect(px-18,h-15,36,15,4);c.fill();c.fillStyle='#07131d';c.font='600 11px "Avenir Next",Avenir,system-ui,sans-serif';c.fillText(clk(t,false),px,ty);line([X(t),y0],[X(t),h-15],'#eef8fa',1.4);
+$$('#chap button').forEach(b=>b.style.left=X(+b.dataset.go)+'px')}
+
+let plot=null;
+const DET='<div class="det" tabindex="-1" data-f="det" role="group" aria-label="Details">',docked=()=>sel!=null&&dock&&!wide;
+const from=()=>trail.at(-1)||{},closer=()=>{let b=from(),n=b.sel!=null?jobs[b.sel].name:b.rsel!=null?hosts[slots[b.rsel].host]:'';return'<button class="x" data-close data-f="close">'+(n?'Back to '+esc(n):'Close')+'</button>'};
+function render(draw=true){
+if(view!=='now')return;lost=null;lead();rows();put($('#rdet'),runnerDetail());panel();press('#chap button',b=>+b.dataset.go===t);press('footer [data-feed]',b=>b.dataset.feed===feed);
+let i=$('#scrub');i.value=t;i.setAttribute('aria-valuetext',clk(t)+' AEDT, '+(feed==='queue'?'queue unknown':waiting(t).length+' waiting'));drawTide();labels();dirty=true;if(draw)paint(performance.now());rescue()}
+// During playback, rows above the reader come and go. Hold the focused control where it was, or else the first thing on screen that's still there.
+// The page keeps at least the height already scrolled to, so a shorter queue can't snap the scroll position back.
+function tick(){
+$('.ins').style.minHeight=scrollY>0?Math.floor(scrollY+innerHeight)+'px':'';
+let a=document.activeElement,spots=scrollY>0?[...(a.closest('.body,footer')?[a]:[]),...$$('#rdet .det,.bh,#rows [data-f],.gh,#tabs,#panel,footer')].map(e=>({e,k:e.dataset.f,y:e.getBoundingClientRect().top})).filter(s=>s.y>=0&&s.y<innerHeight):[];
+render(vis);
+for(let s of spots){let e=s.e.isConnected?s.e:s.k&&$('#now [data-f="'+s.k+'"]');if(!e)continue;let d=e.getBoundingClientRect().top-s.y;if(Math.abs(d)>.5)scrollBy(0,d);break}}
+// If an update removes the focused control, move to the nearest thing that still makes sense
+function rescue(){if(!lost||document.activeElement!==document.body)return;let r=$$('#rows .job'),n=lost.at>=0?r[Math.min(lost.at,r.length-1)]:null;lost=null;focusOn(n||$('.det')||fallback())}
+const shownEl=e=>e&&!e.disabled&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'?e:null,focusOn=e=>{if(e)e.focus({preventScroll:true})};
+const fallback=()=>shownEl($('#oldest'))||$('#play');
+function reveal(e){if(!e)return;let r=e.getBoundingClientRect();e.scrollIntoView({block:r.height>innerHeight-20?'start':'nearest'})}
+function icons(){put($('#play'),playing?'<svg viewBox="0 0 14 14"><path d="M3 2h3v10H3zM8 2h3v10H8z"/></svg>':'<svg viewBox="0 0 14 14"><path d="M3.500 1.600 12 7l-8.500 5.400z"/></svg>');$('#play').setAttribute('aria-label',playing?'Pause replay':'Play replay at 20 times speed');$('#play').title=playing?'Pause':'Play at 20×';let q=rm.matches;$('#still').textContent=q?'Motion is reduced':still?'Resume motion':'Pause motion';$('#still').hidden=q}
+function go(v){playing=false;$('.ins').style.minHeight='';icons();t=clamp(Math.round(v),-600,3060);render()}
+// Open a job or runner. The trail remembers the trigger, focus and scroll position for each step back.
+function open(next,b,f){
+let y=scrollY,row=b&&b.classList.contains('job'),key=f||(b&&b.dataset.f)||null;
+if(b&&b.closest('.det')&&(sel!=null||rsel!=null)){if(next.rsel!=null&&rsel!=null&&slots[rsel].host===slots[next.rsel].host){rsel=next.rsel;render();say(slots[rsel].name+' selected');return}trail.push({sel,rsel,dock,more,f:key,y})}
+else trail=[{sel:null,rsel:null,f:key,y:trail.length?trail[0].y:y}],trail[0].y=y;
+sel=next.sel??null;rsel=next.rsel??null;more=false;dock=!row;
+if(sel!=null&&wide&&query&&!$('#rows [data-job="'+sel+'"]')){query='';$('#find').value=''}
+render();
+if(sel!=null&&!docked()){focusOn($('#rows [data-f="j'+sel+'"]'));reveal($('#rows .det'));let r=$('#rows [data-f="j'+sel+'"]').getBoundingClientRect();if(r.top<0)reveal($('#rows [data-f="j'+sel+'"]'))}
+else{focusOn($('#rdet .det'));reveal($('#rdet .det'))}
+say(sel!=null?jobs[sel].name+' selected. '+(jobs[sel].fit.length?pl(jobs[sel].fit.length,'runner')+' match.':'No runner matches.'):slots[rsel].name+' selected')}
+function back(){
+let s=trail.pop()||{},j=sel,h=rsel;sel=s.sel??null;rsel=s.rsel??null;dock=!!s.dock;more=!!s.more;render();
+let find=k=>k&&shownEl($('[data-f="'+k+'"]')),n=find(s.f)||(sel!=null||rsel!=null?$('.det'):null)||(j!=null&&find('j'+j))||(h!=null&&find('h'+slots[h].host))||fallback();
+focusOn(n);if(s.y!=null)scrollTo(0,s.y);let r=n.getBoundingClientRect();if(r.top<0||r.bottom>innerHeight)n.scrollIntoView({block:'nearest'});if(sel==null&&rsel==null)say('Details closed')}
+function clear(){trail=trail.slice(0,1);back()}
+function say(s){$('#live').textContent=s}
+function oldest(){let o=waiting(qt())[0];if(!o){say(feed==='queue'?'The last list was empty':'Nothing is waiting');return}query='';$('#find').value='';open({sel:o.id},null,'old')}
+function show(v){view=v;playing=false;$('.ins').style.minHeight='';icons();press('nav button',b=>b.dataset.view===v);for(let k of['now','trends','model'])$('#'+k).hidden=k!==v;if(v==='now'){size();render()}else if(v==='trends')trends();else model()}
+document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b)return;let d=b.dataset;
+if(d.view)show(d.view);else if(d.tab){tab=d.tab;render()}else if(d.feed){feed=d.feed;playing=false;icons();render()}
+else if(d.job!=null){if(d.at!=null&&t!==+d.at)go(+d.at);if(b.classList.contains('job')&&sel===+d.job&&!docked())clear();else open({sel:+d.job},b)}
+else if(d.slot!=null){if(view!=='now'){show('now')}open({rsel:+d.slot},b)}
+else if('more'in d){more=!more;render()}else if('all'in d){query='';$('#find').value='';render();focusOn($('#rows .job')||$('#find'))}
+else if('close'in d)back();else if(d.go!=null)go(+d.go);else if('out'in d){showOut=!showOut;render()}
+else if(d.pool!=null){pool=+d.pool;trends()}
+else if(b.id==='oldest')oldest();else if(b.id==='play'){if(t>=3060)t=-600;playing=!playing;icons();pt=performance.now();pv=t;render()}
+else if(b.id==='next'){let n=Math.min(...jobs.filter(j=>j.s>t).map(j=>j.s));if(isFinite(n)){let j=jobs.find(q=>q.s===n);go(n+6);say(j.name+' started on '+slots[j.slot].name)}}
+else if(b.id==='still'){still=!still;icons();paint(performance.now())}else if(b.id==='best'){$('#delay').value=119;simulate()}});
+document.addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey)return;let txt=e.target.id==='find';if(e.key==='Escape'&&(sel!=null||rsel!=null)){back();e.preventDefault()}
+else if(!txt&&e.key.toLowerCase()==='v'){if(view!=='now')show('now');oldest();e.preventDefault()}
+else if((e.key==='ArrowDown'||e.key==='ArrowUp')&&e.target.classList.contains('job')){let a=$$('#rows .job'),n=a[a.indexOf(e.target)+(e.key==='ArrowDown'?1:-1)];if(n)n.focus();e.preventDefault()}});
+$('#find').oninput=e=>{query=e.target.value;rows()};$('#scrub').oninput=e=>go(+e.target.value);
+floor.addEventListener('click',e=>{let b=floor.getBoundingClientRect(),x=e.clientX-b.x,y=e.clientY-b.y,best=null,bd=1.3;for(let h of hits){let d=Math.hypot((x-h.x)/h.rx,(y-h.y)/h.ry);if(d<bd){bd=d;best=h}}if(!best){if(sel!=null||rsel!=null)clear();return}if(best.job!=null)open({sel:best.job},null,'l'+Math.max(0,['D','B','X'].indexOf(jobs[best.job].type)<0?3:['D','B','X'].indexOf(jobs[best.job].type)));else open({rsel:best.slot},null,'h'+slots[best.slot].host)});
+// The clock is set from the painted scale, not from a native slider with its own padding
+// A tap can reflow the headline, so the click that follows it must not land on whatever moved under the finger
+{let el=$('#tidebox'),drag=null,ghost=-1e4,seek=(e,tap)=>{if(!plot)return;let x=e.clientX-el.getBoundingClientRect().x,v=plot.t0+(x-plot.l)/plot.w*(plot.t1-plot.t0),m=Math.round(v/300)*300;go(tap&&Math.abs(v-m)*plot.w/(plot.t1-plot.t0)<3?m:Math.round(v/15)*15)};
+el.addEventListener('pointerdown',e=>{if(e.button)return;drag={id:e.pointerId,x:e.clientX,on:e.pointerType!=='touch'};el.setPointerCapture(e.pointerId);if(drag.on)seek(e,true)});
+el.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;if(!drag.on&&Math.abs(e.clientX-drag.x)>6)drag.on=true;if(drag.on&&(drag.moved||Math.abs(e.clientX-drag.x)>1)){drag.moved=true;seek(e)}});
+el.addEventListener('pointerup',e=>{if(!drag||e.pointerId!==drag.id)return;seek(e,!drag.moved);if(!drag||e.pointerType==='touch')ghost=performance.now();drag=null;focusOn($('#scrub'))});
+el.addEventListener('pointercancel',()=>drag=null);el.addEventListener('mousedown',e=>e.preventDefault());document.addEventListener('click',e=>{if(e.detail&&performance.now()-ghost<400&&!el.contains(e.target)){e.stopPropagation();e.preventDefault()}ghost=-1e4},true)}
+let pt=0,pv=0,lastT=0;
+function loop(now){if(view==='now'){if(playing&&now-lastT>66){lastT=now;t=Math.min(3060,Math.floor(pv+Math.max(0,now-pt)*.02));if(t>=3060){playing=false;icons()}tick()}else if(vis&&!rm.matches&&!still&&now-lastPaint>40){lastPaint=now;paint(now)}}requestAnimationFrame(loop)}
+let vis=true;new IntersectionObserver(e=>{vis=e.at(-1).isIntersecting;if(vis&&dirty)paint(performance.now())},{rootMargin:'160px 0px'}).observe($('#scene'));
+// A hidden tab gets no frames. Carry on from the time it shows instead of jumping ahead.
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){pt=performance.now();pv=t}});
+function size(){let el=$('#scene');W=el.clientWidth;H=el.clientHeight;if(!W)return;D=clamp(devicePixelRatio||1,2,2.5);floor.width=base.width=Math.round(W*D);floor.height=base.height=Math.round(H*D);layout();
+wide=$('#relay').clientWidth>=1100;let b=$('#board'),body=$('.body');if(wide&&body.firstElementChild!==b)body.prepend(b);else if(!wide&&body.firstElementChild===b)$('.stage').after(b)}
+put($('#chap'),chapters.map(([v,l,s])=>'<button data-go="'+v+'"><b>'+clk(v,false)+'</b><span class="l">'+l+'</span><span class="s">'+s+'</span></button>').join(''));
+
+// Fourteen days of invented history, 15 to 28 December
+let pool=0,day=13;
+const hist=[
+{n:'x64 Docker',s:'6 slots',w:[48,62,55,71,66,39,44,118,146,171,190,236,301,418],r:[402,396,411,405,399,390,394,407,412,401,409,404,411,406],u:[41,44,43,47,45,30,31,58,61,66,69,74,79,88],h:'Waits are growing. Jobs aren’t getting slower.',p:'The p95 wait rose from 48s to 6m 58s while runtime stayed near 6m 45s. Use reached 88%, so this pool is short of slots at peak.',i:'iMac sat idle for 19 of those peak hours. It couldn’t help because neither slot has Docker.'},
+{n:'Bosgame only',s:'4 of the same 6',w:[31,27,44,22,25,32,180,34,41,38,40,55,196,381],r:[322,317,329,321,332,334,335,322,329,329,323,321,332,333],u:[38,41,43,39,42,35,66,49,50,53,55,64,82,95],h:'Bosgame pays for the x64 rush.',p:'These jobs can only use Bosgame, but x64 Docker work can use it too. Waits jump on the days the shared pool is busiest.',i:'Mint and OptiPlex took 22% of x64 Docker work. Sending more there would free Bosgame.'},
+{n:'Xcode',s:'1 slot',w:[84,66,91,102,95,20,18,110,121,99,140,162,151,295],r:[431,438,452,470,481,476,490,512,529,541,560,588,611,640],u:[52,49,55,58,60,22,24,63,66,64,70,73,71,81],h:'Xcode jobs are getting slower.',p:'The p95 runtime rose from 7m 11s to 10m 40s. Waits follow it, because each job blocks the only slot for longer.',i:'Look at test duration first. A second slot would hide the slowdown.'},
+{n:'MacLab Linux',s:'1 slot',w:[13,9,11,8,13,18,12,10,14,12,9,10,12,8],r:[93,108,92,102,85,99,101,99,102,103,90,95,101,97],u:[28,24,32,21,25,16,19,15,18,13,14,11,9,11],h:'This runner has room to spare.',p:'It was busy for 11% of its offered hours today, and nothing waited more than 18s.',i:'It has no Docker, so it can’t take the ARM64 image build. Portable ARM64 checks would fit.'}];
+// Share of offered slot time used on 28 December, from the same invented history as the pool totals above
+const load=[['bosgame-linux-alpha',97,'DB'],['bosgame-linux-beta',96,'DB'],['bosgame-linux-gamma',95,'DB'],['bosgame-linux-delta',92,'DB'],['maclab-macos-alpha',81,'X'],['mint-linux-alpha',79,'D'],['optiplex-linux-alpha',69,'D'],['mbp-linux-alpha',46,''],['imac-wsl-alpha',22,''],['imac-wsl-beta',17,''],['maclab-linux-alpha',11,'M'],['mbp-macos-alpha',9,'']];
+// Draw a representative device into any small canvas
+function mini(el,used,kind,slow){let w=el.clientWidth,h=el.clientHeight,keep=[c,S,lights,hits];if(!w)return;el.width=w*D;el.height=h*D;c=el.getContext('2d');c.setTransform(D,0,0,D,0,0);c.lineJoin='round';S=w*.68/78;lights=[];hits=[];c.translate(w/2,h*.56);deck(58,58);machineModel(kind,0,0,51,{k:'busy',fill:used/100,slow});[c,S,lights,hits]=keep}
+function trends(){
+let a=hist[pool],el=$('#trends');
+put(el,'<h1>'+a.h+'</h1><p class="sub">'+a.p+'</p><div class="pools" role="group" aria-label="Pool">'+hist.map((p,i)=>'<button data-pool="'+i+'" data-f="p'+i+'" aria-pressed="'+(i===pool)+'"><canvas aria-hidden="true"></canvas><span><b>'+p.n+'</b>p95 wait '+dur(p.w[13])+'<br>'+p.u[13]+'% used</span></button>').join('')+'</div><div class="split"><div><div class="chart" id="chart"></div><p class="read" id="read"></p></div><div class="use"><h2>Which runners carried 28 December</h2><ul>'+load.map(([n,u,k])=>'<li class="'+(k.includes('DBXM'[pool])?'me':'')+(u>=90?' hi':'')+'"><span>'+n+'</span><i><u style="width:'+u+'%"></u></i><em>'+u+'%</em></li>').join('')+'</ul><p>Bosgame ran above 90% while four slots stayed under 25%. None of those four has Docker, Xcode or the bosgame label.</p></div></div><p class="sub"><b>Before adding slots.</b> '+a.i+'</p><p class="note haze" style="margin-top:8px">15 to 28 December, invented history. 28 December runs to 18:15 AEDT. Used means share of offered slot time. Held slots are left out.</p>');
+el.querySelectorAll('.pools canvas').forEach((x,i)=>mini(x,hist[i].u[13],["docker","bosgame","maclab","maclab"][i]));
+let ch=$('#chart'),w=ch.clientWidth,h=ch.clientHeight,l=34,rt=w<560?52:92,mx=Math.ceil(Math.max(...a.w,...a.r)/120)*120,yb=h-74,X=i=>l+i*(w-l-rt)/13,Y=v=>yb-(yb-10)*v/mx,s='';
+for(let v=0;v<=mx;v+=mx/4)s+='<path d="M'+l+' '+Y(v)+'H'+(w-rt)+'" stroke="#93bfcc'+(v?'24':'66')+'"/><text x="'+(l-7)+'" y="'+(Y(v)+4)+'" text-anchor="end">'+(v/60).toFixed(mx/4%60?1:0)+'m</text>';
+let ln=(d,col)=>'<path d="M'+d.map((v,i)=>X(i).toFixed(1)+' '+Y(v).toFixed(1)).join('L')+'" fill="none" stroke="'+col+'" stroke-width="2.200" stroke-linejoin="round"/>',ay=Y(a.w[13]),by=Y(a.r[13]);if(Math.abs(ay-by)<16){let m=(ay+by)/2,k=ay<by?-8:8;ay=m+k;by=m-k}
+s+='<path d="M'+a.w.map((v,i)=>X(i)+' '+Y(v)).join('L')+'L'+X(13)+' '+yb+'H'+l+'Z" fill="#ffc27a1f"/>'+ln(a.r,'#68e8dc')+ln(a.w,'#ffc27a');
+s+='<text x="'+(X(13)+9)+'" y="'+(ay+4)+'" style="fill:#ffc27a">'+(w<560?'wait':'p95 wait')+'</text><text x="'+(X(13)+9)+'" y="'+(by+4)+'" style="fill:#68e8dc">'+(w<560?'run':'p95 runtime')+'</text>';
+let bw=Math.min(26,(w-l-rt)/20);a.u.forEach((v,i)=>{let y=h-20;s+='<rect x="'+(X(i)-bw/2)+'" y="'+(y-34)+'" width="'+bw+'" height="34" rx="2" fill="#93bfcc18"/><rect x="'+(X(i)-bw/2)+'" y="'+(y-34*v/100)+'" width="'+bw+'" height="'+34*v/100+'" rx="2" fill="#7fb6c9"/>';if(w>560||i%3===1||i===13)s+='<text x="'+X(i)+'" y="'+(h-4)+'" text-anchor="middle">'+(15+i)+(i===0||i===13?w>560?' Dec':'':'')+'</text>'});
+s+='<text x="'+(X(13)+Math.max(9,bw/2+5))+'" y="'+(h-32)+'">'+(w<560?'used':'time used')+'</text><path id="pin" stroke="#fff" stroke-opacity=".7"/>';
+ch.innerHTML='<svg viewBox="0 0 '+w+' '+h+'" aria-hidden="true">'+s+'</svg><input type="range" id="day" min="0" max="13" value="'+day+'" aria-label="Day" style="left:'+(l-8)+'px;width:'+(w-l-rt+16)+'px">';
+let up=()=>{$('#pin').setAttribute('d','M'+X(day)+' 6V'+(h-20));let m=(15+day)+' December: p95 wait '+dur(a.w[day])+', p95 runtime '+dur(a.r[day])+', used '+a.u[day]+'% of offered time';$('#read').textContent=m;$('#day').setAttribute('aria-valuetext',m)};$('#day').oninput=e=>{day=+e.target.value;up()};up()}
+function model(){put($('#model'),'<div class="mod"><h1>What if a second ARM64 Docker slot had been ready?</h1><p class="sub">A different moment from the 18:15 queue. Build arm64 and Build amd64 were queued together at 18:51:18, and the image index needs both. Build arm64 waited 10m 06s for mbp-linux-alpha, which was busy until 19:01:16, then re-registered and started it at 19:01:24.</p><div class="msc" id="msc"><canvas id="mcv" role="img" aria-label="Build arm64 waiting for the recorded runner, and the simulated second slot"></canvas><div id="mlab"></div></div><label for="delay"><span>The second slot starts it</span><b id="choice"></b></label><input id="delay" type="range" min="0" max="606" value="60"><div class="gantt" id="gantt"></div><p class="big" id="gain"></p><p class="sub" id="bound"></p><button class="lk" id="best">Find the latest start with the full saving</button><p class="note haze" style="margin-top:8px">A replay of recorded times, not a forecast. It assumes the same 3m 07s runtime and enough host memory. The pale band is the 8s mbp-linux-alpha took to re-register. Nothing changes on a real runner.</p></div>');$('#delay').oninput=simulate;simulate()}
+function simulate(){let gw=$('#gantt').clientWidth,d=+$('#delay').value,end=d+187,ready=Math.max(306,end),gain=793-ready,pc=v=>v/793*100+'%',bar=(k,a,b,s)=>'<span class="'+k+'" style="left:'+pc(a)+';width:'+pc(b-a)+'">'+s+'</span>';
+$('#choice').textContent=d?dur(d)+' after queueing':'immediately';$('#delay').setAttribute('aria-valuetext',$('#choice').textContent);
+$('#gantt').innerHTML='<div>'+bar('w',0,306,'Build amd64, 5m 06s')+'</div><div>'+bar('q',0,598,'Recorded wait, 10m 06s')+bar('rg',598,606,'')+bar('w',606,793,'arm64')+'</div><div>'+(d?bar('q',0,d,d>100?dur(d):''):'')+bar('w',d,end,gw>700?'arm64 on the second slot':'arm64')+(end<306?bar('o',end,306,(306-end)/793*gw>108?'waits for amd64':(306-end)/793*gw>48?'waits':''):'')+'</div>';
+$('#gain').innerHTML=gain?'Published <span class="teal">'+dur(gain)+' sooner</span>':'No time saved';
+$('#bound').textContent='Both images ready at '+clk(2178+ready)+' instead of 19:04:31. '+(d<119?'Build amd64 is the limit, so starting even earlier gains nothing.':d===119?'Both builds finish together. Any later start costs time.':d===606?'The original runner has re-registered by then.':'Every extra second of waiting now delays the release by a second.');drawModel(d)}
+// The same hardware as the queue view. Slab height is the wait, so an earlier slot visibly shortens it.
+function drawModel(d){let el=$('#mcv'),w=el.clientWidth,h=el.clientHeight,keep=[c,S,W,H,lights,hits,lay];if(!w)return;el.width=w*D;el.height=h*D;c=el.getContext('2d');c.setTransform(D,0,0,D,0,0);c.lineJoin=c.lineCap='round';let n=compact();S=n?.72:Math.min(1.5,h/195,w/600);lights=[];hits=[];
+let two=d<606,lx=w*(n?.2:w<1000?.385:.27),hx=w*(n?.7:w<1000?.685:.66),y=h*(n?.63:.62),o=[w*.5,h*.5];for(let i=-14;i<=14;i++)for(let f of[[P(i*46,-900),P(i*46,900)],[P(-900,i*46),P(900,i*46)]])line([o[0]+f[0][0],o[1]+f[0][1]],[o[0]+f[1][0],o[1]+f[1][1]],'#a6d6e50d',.7);
+let mk=(z,dy)=>{let a=[lx+26*S,y+8*S],b=[hx-54*S,y+z],k=(b[0]-a[0])*.5,p=[];for(let j=0;j<=24;j++)p.push(bez([a,[a[0]+k,a[1]+dy],[b[0]-k,b[1]+dy],b],j/24));let len=[0];p.forEach((q,i)=>{if(i)len.push(len[i-1]+Math.hypot(q[0]-p[i-1][0],q[1]-p[i-1][1]))});return{p,len,L:len.at(-1)}};
+rail(mk(9*S,0),two?'#68e8dc':'#ffb866',{hot:true,n:1});
+c.save();c.translate(lx,y);cx0=lx;cy0=y;walls(0,0,52,40,3,-4,0,()=>'#102533','#7fa6b944');poly(ring(0,0,0,52,40,3),'#0c1c28d0','#86aec05c',.8);
+c.translate(-11*S,0);slab(0,8+66*606/900,{age:606,none:true,id:-1});c.translate(24*S,0);slab(0,8+66*d/900,{age:d,on:true,id:-1});c.restore();
+c.save();c.translate(hx,y);cx0=hx;cy0=y;deck(112,64,'#ffb86640');machineModel("bosgame",-26,0,43,{k:'busy',slow:true,fill:1,dim:two});machineModel("bosgame",26,0,43,two?{k:'busy',fill:.36,lit:true}:{k:'unknown'});c.restore();
+let lb=(x,y,a,b,al)=>'<div class="lab" style="left:'+x+'px;top:'+y+'px;'+(al?'transform:translateX('+al+');text-align:'+(al==='-100%'?'right':'center')+';':'')+'"><b>'+a+'</b><span>'+b+'</span></div>';
+$('#mlab').innerHTML=(n?lb(2,2,'Build arm64','<em class="coral">Recorded, 10m 06s</em><br><em class="gold">What if, '+dur(d)+'</em>')+lb(w-2,2,two?'Second slot':'mbp-linux-alpha',two?'starts it at '+clk(2178+d):'busy until 19:01:16,<br>started it 19:01:24','-100%'):lb(6,y-58*S,'Build arm64, queued 18:51:18','<em class="coral">Outline: recorded wait, 10m 06s</em><br><em class="gold">Solid: what-if wait, '+dur(d)+'</em>')+lb(hx+66*S,y-(w<1000?74:68)*S,'mbp-linux-alpha',w<1000?'busy until 19:01:16,<br>started it 19:01:24':'busy until 19:01:16, then re-registered,<br>started it at 19:01:24')+lb(hx+66*S,y-18*S,'Second slot, simulated',two?'<em class="teal">starts the job at '+clk(2178+d)+'</em>':'not used'));
+[c,S,W,H,lights,hits,lay]=keep}
+let ro=new ResizeObserver(()=>{if(view==='now'&&($('#scene').clientWidth!==W||$('#scene').clientHeight!==H)){size();render()}else if(view==='trends'){cache.delete($('#trends'));trends()}else if(view==='model')simulate()});
+// Opened as a file there is no host page behind it, so match the browser canvas to the instrument
+if(location.protocol==='file:')document.documentElement.style.colorScheme='dark';
+icons();size();render();ro.observe($('#relay'));requestAnimationFrame(loop);
+</script></body></html>

@@ -1,0 +1,25 @@
+{
+  "regions": [
+    "syd1"
+  ],
+  "outputDirectory": "public",
+  "functions": {
+    "api/relay.js": {
+      "includeFiles": "lib/*.html"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/api/relay"
+    },
+    {
+      "source": "/replay",
+      "destination": "/api/relay?page=replay"
+    },
+    {
+      "source": "/fleet",
+      "destination": "/api/relay?page=fleet"
+    }
+  ]
+}
