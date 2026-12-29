@@ -321,7 +321,10 @@ function decide(x, all, waiting, mates, route, now, holds) {
         named && outage(i.kind) ? Math.max(now, named.tried + GATHER) : now,
       );
     }
-    const news = x.facts.filter((f) => !heard.has(f));
+    const news = x.facts.filter((f) => !heard.has(f)),
+      // The last word was that a job waiting this long would be reported. That comes before any spacing.
+      promised =
+        last?.event === "ended" && x.waited >= x.patience && now >= after;
     if (news.length) {
       const wider = i.kind === "undispatched" && heard.has("hold"),
         added = [...news, ...(x.extra || []).filter((f) => !heard.has(f))]
@@ -331,22 +334,23 @@ function decide(x, all, waiting, mates, route, now, holds) {
         "changed",
         {
           was: (firm[0]?.part.title || i.title).replaceAll("`", ""),
-          relapsed: turn >= 0,
+          again: promised,
+          relapsed: turn >= 0 && !wider,
           wider,
           how:
             i.kind === "stuck"
               ? "The line behind it has stopped moving."
-              : turn >= 0
-                ? "It looked fixed for a while."
-                : wider
-                  ? "It now includes " + listed([...new Set(added)], 6) + "."
+              : wider
+                ? "It now includes " + listed([...new Set(added)], 6) + "."
+                : turn >= 0
+                  ? "It looked fixed for a while."
                   : outage(last?.part.kind) && outage(i.kind)
                     ? "It now affects more than it did then."
                     : "The cause has changed.",
         },
         x.facts,
         // More of the same can wait a little, and longer each time, so a wide hold is not a message per repository.
-        wider
+        wider && !promised
           ? Math.max(
               now,
               last.tried +
@@ -357,8 +361,7 @@ function decide(x, all, waiting, mates, route, now, holds) {
       );
     }
     if (last?.event === "ended") {
-      if (x.waited >= x.patience && now >= after)
-        return say("reminder", { again: true });
+      if (promised) return say("reminder", { again: true });
       return {
         why: "You heard that this had gone quiet. A new job is waiting on it now, which can still sort itself out.",
         what: "If it does not, Relay tells you at",
@@ -569,9 +572,20 @@ export function dispatch(
       );
     if (!pool.size && !gone.size) continue;
     // One message for one outage, one for whatever quiet hours held, and otherwise one per alert.
-    const groups = new Map();
+    const groups = new Map(),
+      endings = new Map();
     for (const e of pool.values()) {
       if (until) e.held = e.due = until;
+      // Endings that waited for the route until they say the same thing go as one, even if they came hours apart.
+      if (["resolved", "ended"].includes(e.event) && !e.part.bundle) {
+        const same = endings.get(e.event + e.part.heading);
+        if (same) e.part.end = same;
+        else
+          endings.set(
+            e.event + e.part.heading,
+            (e.part.end ||= e.event + e.incident),
+          );
+      }
       const { bundle, event } = e.part,
         nice = good(event),
         key = e.held

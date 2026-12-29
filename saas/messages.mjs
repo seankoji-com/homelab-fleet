@@ -73,9 +73,11 @@ export function part(event, i, more, now) {
       id: i.id,
       event,
       kind: i.kind,
-      // A line that has stopped is its own news, whatever it was that began it.
+      // A line that has stopped is its own news, whatever it was that began it. So is a job that ran elsewhere
+      // while the machine is still away.
       bundle:
         (i.kind !== "stuck" &&
+          (event !== "resolved" || more.returned) &&
           (outage(more.cause || i.kind) || i.kind === "silent") &&
           i.bundle) ||
         null,
@@ -341,9 +343,9 @@ const together = (parts, now, zone) => ({
         6,
       ) +
       ".",
-    // Recoveries differ only in how long they were open. What is left unfixed differs for each.
+    // Recoveries differ in how long they were open, and one may say more. What is left unfixed differs for each.
     ...(parts[0].event === "resolved"
-      ? [parts[0].text]
+      ? [parts.map((p) => p.text).sort((a, b) => b.length - a.length)[0]]
       : uniq(parts.map((p) => p.text))),
     parts.some((p) => p.patience) &&
       promise(

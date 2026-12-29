@@ -141,10 +141,13 @@ function worked(db, ws, key, since, d) {
         .some((j) => hostOf(asJob(j), d.runners) === r))
   );
 }
+// When the runners in an alert were first seen to pass jobs over. The alert itself may be older and have begun as
+// something else, and work done before that says nothing about now.
+const holding = (i) => i.s.holding ?? i.opened;
 // Runners an alert says are not taking jobs, and that have still not been seen to take one.
 const unproven = (db, ws, i, d) =>
   Object.entries(i.s.deaf || {}).filter(
-    ([key]) => !worked(db, ws, key, i.opened, d),
+    ([key]) => !worked(db, ws, key, holding(i), d),
   );
 
 // Everything wrong right now, keyed by cause so the same problem never opens twice.
@@ -281,7 +284,7 @@ export function conditions(db, ws, now, open = []) {
     add(
       key,
       heldBack(list, diag, at, old, (k) =>
-        old ? worked(db, ws, k, old.opened, d) : false,
+        old ? worked(db, ws, k, holding(old), d) : false,
       ),
     );
   }
@@ -438,7 +441,7 @@ export function conditions(db, ws, now, open = []) {
 }
 
 // Jobs that idle runners have not taken, by the runner each one was matched to. `old` is the alert that already
-// covers them, if any, and `proven` says whether a runner has been seen at work since it opened.
+// covers them, if any, and `proven` says whether a runner has been seen at work since the hold began.
 function heldBack(list, diag, at, old, proven) {
   const jobs = list
       .flatMap((a) => a.jobs)
@@ -492,7 +495,13 @@ function heldBack(list, diag, at, old, proven) {
   }
   const base = {
     kind: "undispatched",
-    subject: { ...subject(jobs), slots, names, deaf },
+    subject: {
+      ...subject(jobs),
+      slots,
+      names,
+      deaf,
+      holding: old ? holding(old) : at,
+    },
     facts: ["hold", ...new Set(facts)],
     // Named in the message all the same, so they are not news later.
     known: repos.map((r) => "repo:" + r),
@@ -1016,12 +1025,37 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
         }
       : { state: "recovered", title: named(jobs) + " finished" };
   }
+  // One line, one alert. The jobs it was opened for have moved on, but others in the same line are nearly as late.
+  // A partial reading that leaves some of them out does not make the line shorter.
+  const unseen =
+      i.kind === "wait" && d.incomplete
+        ? db
+            .all(
+              `SELECT * FROM jobs WHERE workspace = ? AND source = ? AND "end" IS NULL AND status = 'queued' AND runner = '' AND seen > ?`,
+              ws,
+              source,
+              d.observed - HOUR,
+            )
+            .map(asJob)
+            .filter((j) => !visible.has(j.id))
+        : [],
+    crowded =
+      i.kind === "wait" &&
+      !!i.s.pool &&
+      [...d.queued, ...unseen].some(
+        (j) =>
+          !claimed.has(j.id) &&
+          (j.source || "") === source &&
+          poolOf(j) === i.s.pool &&
+          d.observed - j.created > (s.longWait * MINUTE) / 2,
+      );
   // The same jobs, now explained by another open incident.
   const left = i.s.jobs.filter((id) => !claimed.has(id)),
     // Runners this alert is about that nobody has seen take a job yet. Where the jobs went does not change that.
     deaf = i.kind === "undispatched" ? unproven(db, ws, i, d) : [];
   if (
     (left.length < i.s.jobs.length &&
+      !crowded &&
       !deaf.length &&
       !is(left.map(look), "queued", "unknown").length) ||
     (outage(i.kind) &&
@@ -1045,36 +1079,29 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
         (i.s.sets.length > 0 &&
           i.s.sets.every((set) => set.some((k) => up.has(k))))),
     stuck = is(jobs, "queued");
+  // The runner that passed them over is gone, so the jobs that still wait are not waiting on it.
+  if (stuck.length && deaf.length && deaf.every(([k]) => !up.has(k))) {
+    const names = listed(deaf.map(([, n]) => n)),
+      gone = deaf.every(([k]) => !d.runners.some((r) => runnerKey(r) === k));
+    return {
+      state: gone ? "removed" : "idle",
+      title:
+        names +
+        (gone
+          ? (deaf.length === 1 ? " is" : " are") + " no longer registered"
+          : " went offline without taking a job"),
+      text:
+        named(stuck) +
+        (stuck.length === 1 ? " is" : " are") +
+        " still in line for other runners.",
+    };
+  }
   if (stuck.length)
     return i.kind === "wait" &&
       stuck.every((j) => d.observed - j.created <= s.longWait * MINUTE)
       ? { state: "rules", text: "Your new limit allows this wait." }
       : { state: "hold", back };
-  // One line, one alert. The jobs it was opened for have moved on, but others in the same line are nearly as late.
-  // A partial reading that leaves some of them out does not make the line shorter.
-  const unseen =
-    i.kind === "wait" && d.incomplete
-      ? db
-          .all(
-            `SELECT * FROM jobs WHERE workspace = ? AND source = ? AND "end" IS NULL AND status = 'queued' AND runner = '' AND seen > ?`,
-            ws,
-            source,
-            d.observed - HOUR,
-          )
-          .map(asJob)
-          .filter((j) => !visible.has(j.id))
-      : [];
-  if (
-    i.kind === "wait" &&
-    i.s.pool &&
-    [...d.queued, ...unseen].some(
-      (j) =>
-        !claimed.has(j.id) &&
-        (j.source || "") === source &&
-        poolOf(j) === i.s.pool &&
-        d.observed - j.created > (s.longWait * MINUTE) / 2,
-    )
-  )
+  if (crowded)
     return {
       state: "settling",
       text: "Other jobs in this line have waited nearly as long.",
@@ -1493,9 +1520,7 @@ export function evaluate(db, ws, now, base) {
         !(
           x.kind === "wait" &&
           cause(i) === "undispatched" &&
-          unproven(db, ws, i, d).some(([k]) =>
-            d.runners.some((r) => runnerKey(r) === k && online(r)),
-          )
+          unproven(db, ws, i, d).length
         ) &&
         // Only jobs that wait. One that ran and then lost its runner has a new problem, not the old one.
         ((x.subject.jobs || []).some((id) => i.s.jobs.includes(id)) ||

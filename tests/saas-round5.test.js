@@ -376,6 +376,72 @@ test("a held-back job that starts elsewhere does not clear the runner that passe
   assert.deepEqual(r.said().slice(1), ["ended: deaf is no longer registered"]);
 });
 
+test("a promise already made comes before the spacing of messages about a wide hold", async () => {
+  const s = await scene("Promise First", "acme"),
+    fleet = (deaf = false) => [
+      runner("deaf", linux, "online", deaf),
+      runner("one", linux, "online", true),
+    ],
+    j = job("acme/app", "Build", linux, s.now() + 5 * MIN),
+    late = job("acme/web", "Docs", linux, s.now() + 5 * MIN);
+  await s.play(5, "acme", fleet());
+  await s.play(5, "acme", fleet(), [j]);
+  // It takes a job at last, but not the held one, so from here on the repository is what it refuses.
+  const other = start(job("acme/lib", "Lib", linux, s.now()), "deaf", s.now());
+  await s.play(1, "acme", fleet(true), [j, other]);
+  finish(other, s.now());
+  await s.play(5, "acme", fleet(), [j, other]);
+  cancel(j, s.now());
+  await s.play(12, "acme", fleet(), [j]);
+  assert.match(s.said().at(-1), /^ended: /);
+  assert.match(last(s).text, /for over 15 minutes, Relay tells you\.$/);
+  const n = s.said().length;
+  // Another repository's job has been waiting out of sight for longer than that.
+  await s.play(1, "acme", fleet(), [late]);
+  assert.equal(s.said().length, n + 1, "not ten minutes later");
+  assert.match(s.said().at(-1), /deaf is idle but has not taken this job$/);
+  assert.match(last(s).text, /Relay last said that nothing was waiting on it/);
+});
+
+test("work done before a runner stopped taking jobs does not count as proof that it takes them", async () => {
+  const s = await scene("Worked Before", "acme"),
+    fleet = (deaf, busy) =>
+      [
+        runner("deaf", linux, deaf, busy),
+        runner("one", linux, "online", true),
+      ].slice(0, busy == null ? 1 : 2),
+    jobs = [0, 1, 2, 3].map((n) =>
+      job("acme/r" + n, "Job " + n, linux, s.now()),
+    );
+  // The alert begins as an outage. The machine comes back, works for a while, and then takes nothing more.
+  await s.play(2, "acme", fleet("online"), []);
+  await s.play(4, "acme", fleet("offline"), jobs);
+  start(jobs[0], "deaf", s.now());
+  await s.play(8, "acme", fleet("online", true), jobs);
+  finish(jobs[0], s.now());
+  await s.play(5, "acme", fleet("online", false), jobs);
+  const n = s.said().length;
+  assert.ok(
+    s
+      .said()
+      .slice(-2)
+      .some((x) => /deaf is idle but has not taken this job$/.test(x)),
+    s.said().join("; "),
+  );
+  // The oldest job starts elsewhere, so other repositories are next in line for it. That is the same problem.
+  for (const j of jobs.slice(1, 3)) {
+    start(j, "one", s.now());
+    await s.play(25, "acme", fleet("online", false), jobs);
+  }
+  assert.deepEqual(
+    s
+      .said()
+      .slice(n)
+      .filter((x) => /deaf/.test(x)),
+    [],
+  );
+});
+
 test("another machine’s trouble never takes over an alert, and one that comes back is not announced twice", async () => {
   const s = await scene("Apart", "acme"),
     fleet = (one, busy = true) => [
@@ -400,6 +466,45 @@ test("another machine’s trouble never takes over an alert, and one that comes 
       .sort(),
     ["lost", "undispatched"],
   );
+
+  // An idle runner that takes nothing drops out for a few minutes while the line beside it grows long.
+  const t = await scene("Idle Dropout", "cedar"),
+    pair = (deaf) => [
+      runner("deaf", linux, deaf),
+      runner("one", linux, "online", true),
+    ];
+  await t.play(5, "cedar", pair("online"));
+  const wait = [1, 2].map((n) => job("cedar/app", "Job " + n, linux, t.now()));
+  await t.play(13, "cedar", pair("online"), wait);
+  await t.play(5, "cedar", pair("offline"), wait);
+  assert.match(
+    await page(t, t.open().find((i) => i.kind === "undispatched").id),
+    /No job is waiting on this now, but Relay has not seen it fixed/,
+  );
+  await t.play(9, "cedar", pair("online"), wait);
+  assert.deepEqual(t.said(), [
+    "opened: deaf is idle but has not taken this job",
+    "opened: 2 jobs waiting over 15 minutes",
+  ]);
+  assert.equal(t.open().length, 2);
+
+  // It comes back, and for a few minutes only the oldest job seems to have somewhere to go. The line behind it is
+  // still the same long line.
+  const u = await scene("Idle Return", "dogwood");
+  await u.play(5, "dogwood", pair("online"));
+  const line = [0, 3, 4].map((n, i) =>
+    job("dogwood/app", "Job " + i, linux, u.now() + n * MIN),
+  );
+  await u.play(3, "dogwood", pair("online"), line.slice(0, 1));
+  await u.play(2, "dogwood", pair("online"), line);
+  await u.play(11, "dogwood", pair("offline"), line);
+  const both = [
+    "opened: deaf is idle but has not taken this job",
+    "opened: 1 job waiting over 15 minutes",
+  ];
+  assert.deepEqual(u.said(), both);
+  await u.play(9, "dogwood", pair("online"), line);
+  assert.deepEqual(u.said(), both);
 
   // A slow job whose runner drops out for a while is one slow job.
   const r = await scene("Slow Twice", "birch"),
@@ -438,6 +543,41 @@ test("one start that ends two alerts is one message", async () => {
   assert.equal(news.length, 1, news.join("\n"));
   assert.match(last(s).text, /^This ends 2 alerts: “.+” and “.+”\./);
   assert.equal(last(s).incidents.length, 2);
+
+  // And when the two ends came at different times, but a dead route kept both.
+  const late = await scene("Late Double", "elm"),
+    k = job("elm/app", "Shared", gpu, late.now()),
+    gap = [runner("tower", linux)];
+  await late.play(20, "elm", box("online", true), [k]);
+  assert.match(late.said().at(-1), /1 job for gpu waiting over 15 minutes/);
+  late.box.answer = 503;
+  start(k, "gpu-box", late.now());
+  await late.play(2, "elm", box("online", true), [k]);
+  const [row] = late.relay.db.all(
+    "SELECT d.*, k.facts, k.part FROM deliveries d JOIN covers k ON k.delivery = d.id WHERE d.event = 'resolved'",
+  );
+  // A second alert about the same job, which ended an hour earlier on the same route.
+  const { db } = late.relay,
+    copy = (id) => ({ ...JSON.parse(row.part), id, end: undefined });
+  db.run(
+    "INSERT INTO incidents (id, workspace, key, kind, title, why, todo, opened, updated, resolved, outcome) SELECT 'twin', workspace, 'twin', 'offline', 'gpu-box is offline', '', '', opened, updated, resolved, outcome FROM incidents LIMIT 1",
+  );
+  db.run(
+    "INSERT INTO deliveries (id, workspace, channel, incident, event, body, created, attempts, next, tried, error) SELECT 'twin', workspace, channel, 'twin', event, body, created - 3600000, 3, next, tried, error FROM deliveries WHERE id = ?",
+    row.id,
+  );
+  db.run(
+    "INSERT INTO covers (delivery, incident, event, facts, part) VALUES ('twin', 'twin', 'resolved', ?, ?)",
+    row.facts,
+    JSON.stringify(copy("twin")),
+  );
+  const tries = late.said().length;
+  late.box.answer = 200;
+  await late.play(70, "elm", gap, [k], 4);
+  assert.deepEqual(late.said().slice(tries), [
+    "resolved: Recovered: Shared has started",
+  ]);
+  assert.equal(last(late).incidents.length, 2);
 
   // The same when they give up instead: neither cause is fixed, and that is said once too.
   const r = await scene("Double Loss", "birch");
