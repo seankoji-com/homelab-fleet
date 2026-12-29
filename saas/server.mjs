@@ -633,6 +633,7 @@ export function createRelay({
             base: origin,
             collectors: list,
             owner: c?.owner || "",
+            names: c ? c.names : true,
             code:
               c && c.expires > now && !list.some((x) => x.created > c.made)
                 ? c.code
@@ -652,6 +653,7 @@ export function createRelay({
         else
           codes.set(me.hash, {
             owner,
+            names: form.names === "1",
             code: accounts.pairCode(ws, now),
             made: now,
             expires: now + 900000,
@@ -705,7 +707,21 @@ export function createRelay({
       case "GET /settings":
         return page(
           view.settings(ctx, {
-            collectors: collectors(),
+            base: origin,
+            collectors: collectors().map((c) => ({
+              ...c,
+              names:
+                JSON.parse(c.coverage).names ??
+                // An older collector does not say, but what it sent does.
+                (db.get(
+                  "SELECT 1 FROM jobs WHERE workspace = ? AND source = ? AND branch <> '' AND seen > ? LIMIT 1",
+                  ws,
+                  c.source,
+                  now - DAY,
+                )
+                  ? "always"
+                  : "never"),
+            })),
             channels: db.all(
               "SELECT * FROM channels WHERE workspace = ? ORDER BY created",
               ws,

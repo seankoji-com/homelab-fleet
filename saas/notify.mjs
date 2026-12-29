@@ -199,6 +199,7 @@ const refused = (error) =>
     error,
   );
 const good = (event) => ["resolved", "eased"].includes(event);
+const calls = (event) => !good(event) && event !== "ended";
 const facts = (r) => [...new Set(r.facts)].sort().join("\n");
 const alike = (a, b) => a.event === b.event && facts(a) === facts(b);
 
@@ -224,6 +225,15 @@ function decide(x, all, waiting, mates, route, now, holds) {
     return {
       why: "The runner took other work, so the job may only be in line. If it is still held back after that, or waits past your limit, Relay tells you.",
       gone: GONE.untrue,
+    };
+  // A message that says something is wrong, and that nobody has received, must not arrive once it looks fixed. How the
+  // alert ended goes out instead when that is certain. See `deliver` for the other half of this.
+  const stale = !!waiting?.tried && calls(waiting.event);
+  if (state === "hold" && x.blind && i.clearing && stale)
+    return {
+      keep: true,
+      back: true,
+      why: "It looked fixed at the last reading, and there has been none since. The alert that was not delivered stays back, because it may no longer be true.",
     };
   if (state === "hold")
     return {
@@ -316,11 +326,17 @@ function decide(x, all, waiting, mates, route, now, holds) {
     });
   const minutes = Math.round((x.patience || 0) / MINUTE) + " minutes",
     told = {
-      eased: {
-        why: "You heard that it is fixed, with jobs still in line. The next message comes when they have started.",
-        what: "If none of them starts, Relay tells you just after",
-        next: x.stall,
-      },
+      eased:
+        x.stall > now
+          ? {
+              why: "You heard that it is fixed, with jobs still in line. The next message comes when they have started.",
+              what: "If none of them starts, Relay tells you just after",
+              next: x.stall,
+            }
+          : // The time passed while there were no readings, and a runner is free only now.
+            {
+              why: "You heard that it is fixed, with jobs still in line. A runner is free for them now. If they do not start in the next few minutes, Relay tells you.",
+            },
       ended: {
         why:
           "You heard that no job is waiting on it now, and that it is not fixed. If another job waits on it for over " +
@@ -358,8 +374,11 @@ function decide(x, all, waiting, mates, route, now, holds) {
       // What has not left yet would now say that something is wrong. If it is after all, it is written again.
       keep: !(silent && !late.length),
       gone: GONE.untrue,
+      back: stale,
       why: silent
-        ? "It looks fixed, and this route never heard of it, so there is nothing to say."
+        ? late.length
+          ? "It looks fixed, so the alert that was not delivered stays back. Once Relay is sure, it says what you missed."
+          : "It looks fixed, and this route never heard of it, so there is nothing to say."
         : "It looks fixed. Relay makes sure that it lasts before it says so. " +
           (x.note || ""),
       ...(!silent &&
@@ -368,11 +387,11 @@ function decide(x, all, waiting, mates, route, now, holds) {
   if (state === "open") {
     if (!may) return unsent;
     // The same line does this often and clears by itself, which this route has heard within the day.
-    if (silent && !late.length && x.echoed && x.waited < HOUR)
+    if (silent && !late.length && x.echoed)
       return {
-        why: "This line often goes over its limit and clears by itself, so Relay messages you about it at most once a day. You hear at once if many more jobs join or a runner stops.",
+        why: "This line often goes over its limit and clears by itself, so Relay messages you about it at most once a day. You hear at once if nothing starts for longer than usual, many more jobs join or a runner stops.",
         what: "If it has not cleared, you hear at",
-        next: Math.min(x.echoed + DAY, now + HOUR - x.waited),
+        next: Math.min(x.echoed + DAY, now + x.usual - x.waited),
         gone: GONE.untrue,
       };
     if (silent) {
@@ -551,7 +570,8 @@ export function dispatch(
         .map(read),
       // `by` is when good news that waits for company leaves at the latest. Bringing it up to date does not move that.
       pool = new Map(),
-      gone = new Map();
+      gone = new Map(),
+      back = new Set();
     for (const r of old) {
       const first = pool.get(r.incident);
       // The alert failed while its ending was being written. Only the ending goes, and says what it ended.
@@ -619,7 +639,9 @@ export function dispatch(
         why: rest.why,
         what: rest.what,
         next: rest.next ?? undefined,
+        back: rest.back || undefined,
       };
+      if (rest.back) back.add(i.id);
       if (keep) continue;
       if (!say) {
         if (was) {
@@ -657,6 +679,9 @@ export function dispatch(
           gone.set(e.id || old.find((r) => r.incident === id).id, GONE.again);
         pool.delete(id);
       }
+    // One message can speak for several machines. What it says about one that looks fixed becomes a message of its own,
+    // which stays back like any other of its kind and still counts as one that never arrived.
+    for (const id of back) if (pool.has(id)) pool.get(id).apart = true;
     // A retry that comes up during quiet hours waits for the end too.
     if (until)
       db.run(
@@ -684,14 +709,16 @@ export function dispatch(
       }
       const { bundle, event } = e.part,
         nice = good(event),
-        key = e.held
-          ? "quiet"
-          : bundle
-            ? "bundle:" + bundle + nice
-            : // One job can end two alerts at once, and that is one piece of news.
-              ["resolved", "ended"].includes(event)
-              ? "end:" + (e.part.end || e.incident)
-              : e.incident;
+        key = e.apart
+          ? "apart:" + e.incident
+          : e.held
+            ? "quiet"
+            : bundle
+              ? "bundle:" + bundle + nice
+              : // One job can end two alerts at once, and that is one piece of news.
+                ["resolved", "ended"].includes(event)
+                ? "end:" + (e.part.end || e.incident)
+                : e.incident;
       const g =
         groups.get(key) ||
         groups.set(key, { list: [], due: Infinity }).get(key);
@@ -755,7 +782,7 @@ export function dispatch(
         db.run("DELETE FROM covers WHERE delivery = ?", id);
       } else
         db.run(
-          "INSERT INTO deliveries (id, workspace, channel, incident, event, body, created, next, held) VALUES (?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO deliveries (id, workspace, channel, incident, event, body, created, next, held, tried, error) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
           id,
           ws,
           route.id,
@@ -765,6 +792,8 @@ export function dispatch(
           now,
           g.due,
           g.held,
+          g.list[0].apart ? g.list[0].tried : null,
+          g.list[0].apart ? g.list[0].error : null,
         );
       for (const e of g.list)
         db.run(
@@ -835,9 +864,11 @@ function render(channel, delivery, now) {
               ? "information_source"
               : m.event === "eased"
                 ? "hourglass_flowing_sand"
-                : m.event === "weekly"
-                  ? "bar_chart"
-                  : "warning",
+                : m.event === "learned"
+                  ? "information_source"
+                  : m.event === "weekly"
+                    ? "bar_chart"
+                    : "warning",
         Click: m.url,
         // ntfy replaces a notification when the same sequence ID arrives again, so a repeat does not show twice.
         "X-Sequence-ID": delivery.id,
@@ -892,6 +923,9 @@ export async function deliver(db, now, allowPrivate, only) {
            AND NOT EXISTS (
              SELECT 1 FROM covers k JOIN covers o ON o.incident = k.incident JOIN deliveries e ON e.id = o.delivery
              WHERE k.delivery = d.id AND e.channel = d.channel AND e.next > ? AND e.rowid < d.rowid)
+           AND (d.tried IS NULL OR d.event NOT IN ('opened', 'changed', 'worse', 'reminder') OR EXISTS (
+             SELECT 1 FROM covers k LEFT JOIN incidents i ON i.id = k.incident
+             WHERE k.delivery = d.id AND (i.clearing IS NULL OR i.resolved IS NOT NULL)))
          ORDER BY created, rowid LIMIT 50`,
         now,
         now,

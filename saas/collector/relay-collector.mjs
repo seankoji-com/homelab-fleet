@@ -2,8 +2,8 @@
 // Relay collector. One file, no dependencies, Node 22 or later.
 //
 // What it does: reads GitHub Actions runs, jobs and runners with your token, using GET requests only,
-// and sends job names, repositories, workflow and branch names, run numbers, labels, runner names, step names, results
-// and times to Relay.
+// and sends job names, repositories, run numbers, labels, runner names, step names, results and times to Relay.
+// Workflow and branch names are sent only if you say so, when you pair or later with `names on`.
 // What it never sends: your GitHub token, code, logs, secrets or workflow files.
 import {
   closeSync,
@@ -498,9 +498,32 @@ export async function cycle(g, state, config, now = Date.now()) {
   };
 }
 
+// Workflow and branch names are the household's choice. A config from before there was one says nothing, which means no.
+const choices = {
+  on: ["workflow", "branch"],
+  off: [],
+  workflow: ["workflow"],
+  branch: ["branch"],
+};
+export function chosen(word) {
+  if (!Object.hasOwn(choices, word))
+    throw Error("Use: names on, names off, names workflow or names branch.");
+  return choices[word];
+}
+const told = (names) =>
+  names.length
+    ? "Sends " +
+      names.join(" and ") +
+      " names. To stop: node relay-collector.mjs names off"
+    : "Does not send workflow or branch names. Relay shows them to tell jobs with the same name apart. To send them: node relay-collector.mjs names on";
 // Finished jobs stay on disk until Relay confirms them, so an outage loses nothing.
-export function payload(state, round) {
-  const finished = Object.values(state.unsent).slice(0, 500);
+export function payload(state, round, names = []) {
+  const finished = Object.values(state.unsent).slice(0, 500),
+    allowed = (j) => ({
+      ...j,
+      workflow: names.includes("workflow") ? j.workflow : "",
+      branch: names.includes("branch") ? j.branch : "",
+    });
   return {
     finished,
     body: {
@@ -509,7 +532,8 @@ export function payload(state, round) {
       jobs: [
         ...Object.values(state.jobs).filter(active).slice(0, 500),
         ...finished,
-      ],
+      ].map(allowed),
+      names,
       gone: state.gone.slice(0, 1000),
     },
   };
@@ -547,6 +571,7 @@ async function run(config, once) {
     });
   const every = Number(process.env.RELAY_INTERVAL_MS) || 60000;
   say("Watching " + config.owner + ". Press Ctrl+C to stop.");
+  say(told(config.names || []));
   while (!stopping) {
     let wait = every;
     const token = readToken(config),
@@ -574,7 +599,8 @@ async function run(config, once) {
       }
     save(files.state, state);
     const { finished, body } = round
-      ? payload(state, round)
+      ? // Read each time, so that a new choice counts from the next round.
+        payload(state, round, load(files.config)?.names || [])
       : { finished: [], body: { v: 1, observed: null, problem: null } };
     if (problem) {
       body.problem = { code: problem.code, message: problem.message };
@@ -764,6 +790,7 @@ async function pair(options) {
         : options["token-file"]
           ? resolve(options["token-file"])
           : "",
+    names: chosen(options.names || "off"),
   };
   let token = readToken(config);
   if (!token && !config.token)
@@ -790,7 +817,9 @@ async function pair(options) {
     rmSync(files.state, { force: true });
   save(files.config, { ...config, secret: r.token });
   console.log(
-    "\nPaired. Your GitHub token stays in this machine’s own files.\nStart it with: node relay-collector.mjs run",
+    "\nPaired. Your GitHub token stays in this machine’s own files.\n" +
+      told(config.names) +
+      "\nStart it with: node relay-collector.mjs run",
   );
 }
 
@@ -877,8 +906,9 @@ function need() {
 
 const usage = `Relay collector
 
-  pair         connect this machine (--server, --owner, --code; optional --repos a,b --token-file PATH --use-gh)
+  pair         connect this machine (--server, --owner, --code; optional --repos a,b --names on --token-file PATH --use-gh)
   run          collect until stopped (add --once for a single round)
+  names        choose what else is sent: names on, off, workflow or branch. Off also clears the ones Relay has stored
   check        test GitHub access without sending anything
   service      start automatically with this machine, and how to restart it
   disconnect   stop this machine sending, and delete its Relay and GitHub credentials
@@ -903,7 +933,16 @@ if (
       );
     if (command === "pair") await pair(options);
     else if (command === "run") await run(need(), options.once);
-    else if (command === "service") service();
+    else if (command === "names") {
+      const config = need(),
+        names = rest[0] ? chosen(rest[0]) : config.names || [];
+      if (rest[0]) save(files.config, { ...config, names });
+      console.log(told(names));
+      if (rest[0])
+        console.log(
+          "A collector that is running does this from its next round. Relay then clears the stored names that are no longer sent.",
+        );
+    } else if (command === "service") service();
     else if (command === "check") {
       const config = need(),
         token = readToken(config);

@@ -46,6 +46,12 @@ const MIN = 60000,
   DAY = 86400000,
   gpu = [...linux, "gpu"];
 
+// On a phone the longer parts of Trends start folded.
+const unfold = async (p) => {
+  await p
+    .locator("#days .fold")
+    .evaluateAll((all) => all.forEach((e) => (e.open = true)));
+};
 let ahead = -13 * DAY;
 const now = () => Date.now() + ahead;
 const { dir, clean } = scratch();
@@ -1003,6 +1009,7 @@ if (part === "normal") {
     );
     await p.goto(base + "/#trends");
     await p.waitForFunction(() => past?.changes.length > 0);
+    await unfold(p);
     assert.match(await words(p, "#days"), /release-box is meant to stay idle/);
   }
   Object.assign(slow, {
@@ -1250,7 +1257,33 @@ if (part === "house") {
 
     await p.locator("#trends").click();
     await p.locator(".find").waitFor();
-    await p.locator("#days summary").click();
+    const folds = p.locator("#days .fold > summary");
+    assert.equal(await folds.count(), width === 390 ? 4 : 0);
+    if (width === 390) {
+      // Folded, the page is less than half of what it was, and each fold says what it found.
+      const tall = await p.evaluate(
+        () => document.documentElement.scrollHeight,
+      );
+      note(width, "trends folded", tall, "px");
+      assert.ok(tall < 2000, tall + " px");
+      const said = (await folds.allInnerTexts()).map((t) =>
+        t.replace(/\s+/g, " ").trim(),
+      );
+      assert.match(said[0], /by label .*waited \d+[dhm].*, the most of \d/);
+      assert.match(said[1], /By repository acorn\/\w+ waited \d/);
+      assert.match(said[2], /Runners, last 7 days closet-mini was offline for/);
+      assert.match(said[3], /Did it help\? Latest: /);
+      await p.shot("13-trends-folded");
+      // One opened by hand stays open when new numbers arrive.
+      await folds.nth(2).focus();
+      await p.keyboard.press("Enter");
+      await p.evaluate(() => loadHistory());
+      await p.waitForTimeout(200);
+      assert.equal(await p.locator("#days .fold[open]").count(), 1);
+      assert.equal(await p.key(), "fold-runners");
+      await unfold(p);
+    }
+    await p.locator('#days summary[data-key="table"]').click();
     assert.equal(
       await p.locator("#days table").first().locator("tr").count(),
       15,
@@ -1287,13 +1320,18 @@ if (part === "house") {
           .locator("#days .stack td")
           .nth(1)
           .evaluate((e) => getComputedStyle(e, "::before").content),
-        '"Finished"',
+        '"Total wait"',
       );
-    }
-    assert.equal(
-      await p.getByRole("columnheader", { name: "Usual run" }).count(),
-      1,
-    );
+      // Every value of the wide table is still there.
+      assert.match(
+        (await p.locator("#days .tight").innerText()).replace(/\s+/g, " "),
+        /\d+ failed.*never started.*half in \d.*usual run \d/,
+      );
+    } else
+      assert.equal(
+        await p.getByRole("columnheader", { name: "Usual run" }).count(),
+        1,
+      );
     // A half-written note survives a refresh and a change of period.
     await p.getByLabel("What did you change?").fill("Half a thought");
     for (const [days, rows] of [
@@ -1742,7 +1780,7 @@ if (part === "cause") {
   await less.see(async (p, width) => {
     assert.match(
       await words(p, "#actions"),
-      /two \(removed from GitHub .* ago\) could run this too until then\. Register two again/,
+      /two could run this too, until it was removed from GitHub .* ago\. Register two again/,
     );
     await p.shot("96-runner-left", false);
     await p.goto(base + "/alerts");
@@ -1796,6 +1834,153 @@ if (part === "cause") {
       /tower is busy .*vault has the labels too, but you keep it for other work/,
     );
     await p.shot("99-let-off", false);
+  });
+
+  // One runner on a job that does not end, and four behind it. The headline may only get worse until one starts.
+  const still = await home("Standing House"),
+    behind = ["Build", "Unit tests", "Lint", "Docs", "Package"].map((n) =>
+      still.job(n),
+    ),
+    held = [named("tower", linux, { busy: true })];
+  on(behind[0], "tower");
+  await still.user.post("/rules", {
+    longWait: "45",
+    stall: "120",
+    silence: "10",
+    offline: "all",
+  });
+  let waited = 0;
+  for (const [minute, headline] of [
+    [
+      9,
+      /^4 waiting, oldest 9m \d+s\. Not keeping up\. Nothing started for 9m\./,
+    ],
+    [
+      12,
+      /^4 waiting, oldest 12m \d+s\. Not keeping up\. Nothing started for 12m/,
+    ],
+    [
+      46,
+      /^4 waiting, oldest 46m \d+s\. Not keeping up\. Nothing started for 46m/,
+    ],
+  ]) {
+    await still.send(minute - waited, held, behind);
+    waited = minute;
+    await still.see(async (p, width) => {
+      assert.match(await words(p, "#summary h1"), headline);
+      assert.match(await words(p, "#actions"), /Nothing started for \d+m\./);
+      assert.equal(await p.locator(".lane").count(), 0, "one line, one place");
+      await p.shot("a0-nothing-started-" + minute, false);
+      note(width, minute + "m:", await words(p, "#summary"));
+    });
+  }
+  off(behind[0]);
+  on(behind[1], "tower");
+  await still.send(2, held, behind);
+  await still.see(async (p) => {
+    assert.match(
+      await words(p, "#summary h1"),
+      /^3 waiting, oldest 48m \d+s\. Not keeping up\. Last start 2m ago\./,
+    );
+    await p.shot("a1-late-but-moving", false);
+  });
+
+  // Four lines at once: one moves, one stands still, one waits behind work that Relay can't see and one can't start.
+  const lanes = await home("Four Lines"),
+    fleet = [
+      named("tower", linux, { busy: true }),
+      named("studio-mini", mac, { busy: true }),
+      named("gpu-box", [...linux, "gpu"], { busy: true }),
+    ],
+    first = lanes.job("Build 1"),
+    queue = [1, 2].map((n) => lanes.job("Build " + (n + 1))),
+    app = ["Archive", "Notarise", "Upload"].map((n) => lanes.job(n, mac));
+  on(first, "tower");
+  on(app[0], "studio-mini");
+  const others = [
+    ...app,
+    lanes.job("Train", [...linux, "gpu"]),
+    lanes.job("Bench", [...linux, "cuda"]),
+  ];
+  await lanes.send(7, fleet, [first, ...queue, ...others]);
+  off(first);
+  on(queue[0], "tower");
+  await lanes.send(5, fleet, [first, ...queue, ...others]);
+  await lanes.see(async (p, width) => {
+    const text = (await p.locator(".lane em").allInnerTexts()).join(" | ");
+    assert.equal(
+      text,
+      "Moving, last start 5m ago | Nothing started for 12m | No start seen for 12m | Can’t start",
+    );
+    assert.match(
+      await words(p, "#summary h1"),
+      /^5 waiting, oldest 12m \d+s\. 1 can’t start, 3 are falling behind\./,
+    );
+    if (width === 390) {
+      const box = await p.locator(".lane").last().boundingBox();
+      assert.ok(box.y + box.height < 480, "every line is on the first screen");
+    }
+    await p.shot("a2-four-lines", false);
+    note(width, "FOUR LINES:", await words(p, "#lines"));
+    // Enter on a line opens its oldest job, and the detail says the same.
+    await p.locator(".lane").nth(1).focus();
+    await p.keyboard.press("Enter");
+    assert.match(
+      await words(p, "#detail"),
+      /Notarise .*In this line: nothing started for 12m\./,
+    );
+    await p.keyboard.press("Escape");
+  });
+
+  // One push, two workflows, and GitHub counts the runs of each. Both `build` jobs are number 12 on main.
+  const flows = await home("Two Workflows"),
+    build = (workflow, number, branch = "main") =>
+      flows.job("build", linux, { run: ++runs, workflow, number, branch });
+  let runs = 7000;
+  const deploy = flows.job("deploy", linux, {
+      run: ++runs,
+      number: 40,
+      workflow: "Site",
+      branch: "main",
+    }),
+    twins = [build("CI", 12), build("Release", 12), build("CI", 13, "patch-1")];
+  on(deploy, "tower");
+  await flows.send(4, held, [deploy, ...twins]);
+  await flows.see(async (p, width) => {
+    const rows = await words(p, "#queue");
+    for (const want of [
+      /app CI #12 on main/,
+      /app Release #12 on main/,
+      /app #13 on patch-1/,
+    ])
+      assert.match(rows, want);
+    await p.shot("a3-two-workflows", false);
+    note(width, "WORKFLOWS:", rows);
+  });
+
+  // What leaves the machine is shown, and chosen, where a household connects it and where it looks later.
+  await flows.see(async (p) => {
+    await p.goto(base + "/connect");
+    assert.match(
+      await words(p),
+      /What it sends to Relay: Repository, job, .*What it never sends: your GitHub token.*Also send workflow and branch names/,
+    );
+    const names = p.getByRole("checkbox", { name: /workflow and branch/ });
+    assert.ok(await names.isChecked());
+    await names.focus();
+    await p.keyboard.press("Space");
+    await p.getByLabel("GitHub account or organisation").fill("acme");
+    await p.keyboard.press("Enter");
+    await p.getByText("The code works once").waitFor();
+    assert.match(await words(p, ".steps"), /--code \S+ --names off/);
+    assert.ok(!(await names.isChecked()), "the choice is kept");
+    await p.shot("a4-connect-choice");
+    await p.goto(base + "/settings");
+    assert.match(
+      await words(p, "#collectors"),
+      /Sends workflow and branch names\. A newer collector lets you choose.*An older collector is connected\. .*sends no workflow or branch names until you turn them on/,
+    );
+    await p.shot("a5-settings-what-is-sent", false);
   });
 }
 

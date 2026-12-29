@@ -319,7 +319,7 @@ test("a wait that began when a runner left is not called normal: the runner is n
   for (const x of [first, second, third])
     assert.match(
       x.text,
-      /two \(removed from GitHub .* ago\) could run this too until then/,
+      /two could run this too, until it was removed from GitHub \d+[hm].* ago\./,
     );
   assert.match(
     first.text,
@@ -358,13 +358,16 @@ test("a new limit is never set in silence, even if the reason for the silence en
   for (let i = 0; i < 3; i++) await burst(s, 3, { rest: 7 * HOUR });
   // The fourth is held, because `two` left within the week. Three minutes later that is no longer so.
   const n = s.said().length,
-    jobs = many(s, 1);
+    // The line moves: one of them started a few minutes ago.
+    jobs = many(s, 2);
   s.skip(left + 7 * DAY - 8 * MIN - s.now());
-  jobs[0].created = s.now() - 11 * MIN;
+  for (const j of jobs) j.created = s.now() - 11 * MIN;
+  start(jobs[1], "solo", s.now() - 3 * MIN);
   await s.play(5, "acme", solo, jobs);
   assert.equal(s.open().length, 1);
   assert.equal(s.said().length, n, "held");
   // The reading that ends it is the first one after that week.
+  finish(jobs[1], s.now());
   finish(start(jobs[0], "solo", s.now()), s.now());
   await s.play(4, "acme", [runner("solo", linux)], jobs, 4);
   assert.equal(s.open().length, 0);
@@ -398,7 +401,7 @@ test("losing a label counts as leaving, a replacement or a long dead machine doe
   await burst(s, 3, { labels: gpu, fleet: [runner("two", linux)] });
   assert.match(
     heard(s.box, "/a").find((x) => x.event === "opened").text,
-    /two \(labels changed .* ago\) could run this too until then\.\nGive two the labels .*gpu again/,
+    /two could run this too, until its labels changed \d+m ago\.\nGive two the labels .*gpu again/,
   );
   // And if it was the only one, the job names it.
   const o = await scene("Only One", "acme"),
@@ -453,7 +456,7 @@ test("losing a label counts as leaving, a replacement or a long dead machine doe
   assert.equal(lines(t)[KEY]?.minutes, 25);
 });
 
-test("once a day never hides a line that really gets worse, a runner that stops, or an hour of waiting", async () => {
+test("once a day never hides a line that really gets worse, a runner that hangs or one that stops", async () => {
   const s = await scene("Damped", "acme"),
     solo = (busy = true, state = "online") => [
       runner("solo", linux, state, busy),
@@ -464,16 +467,25 @@ test("once a day never hides a line that really gets worse, a runner that stops,
   assert.equal(n, 6);
   // The fourth that day is on the page, with the reason why nobody was told.
   let jobs = many(s, 3);
-  await s.play(20, "acme", solo(), jobs);
+  start(jobs[0], "solo", s.now());
+  await s.play(9, "acme", solo(), jobs);
+  finish(jobs[0], s.now());
+  start(jobs[1], "solo", s.now());
+  await s.play(9, "acme", solo(), jobs);
+  assert.equal(s.open().length, 1);
   assert.equal(s.said().length, n);
   assert.match(
     await page(s),
     /This line often goes over its limit and clears by itself, so Relay messages you about it at most once a day\. .*If it has not cleared, you hear at/,
   );
-  await s.play(42, "acme", solo(), jobs);
-  assert.match(s.said().at(-1), /^opened: 3 jobs waiting over 15 minutes/);
-  assert.equal(s.said().length, n + 1, "at an hour it is news");
-  jobs.forEach((j) => finish(start(j, "solo", s.now()), s.now()));
+  // Then the second job hangs. Nothing in this line ever took more than nine minutes to follow, so Relay does not
+  // wait for an hour.
+  await s.play(7, "acme", solo(), jobs);
+  assert.match(s.said().at(-1), /^opened: 1 job waiting over 15 minutes/);
+  assert.equal(s.said().length, n + 1);
+  assert.match(last(s).text, /Nothing in this line has started for 1[45]m\./);
+  finish(jobs[1], s.now());
+  finish(start(jobs[2], "solo", s.now()), s.now());
   await s.play(3, "acme", solo(false), jobs);
 
   // The next one has far more jobs than this line is used to.
@@ -489,8 +501,13 @@ test("once a day never hides a line that really gets worse, a runner that stops,
   await t.play(2, "acme", solo(false));
   for (let i = 0; i < 3; i++) await burst(t, 3, { rest: 2 * HOUR });
   jobs = many(t, 3);
-  await t.play(17, "acme", solo(), jobs);
+  start(jobs[0], "solo", t.now());
+  await t.play(8, "acme", solo(), jobs);
+  finish(jobs[0], t.now());
+  start(jobs[1], "solo", t.now());
+  await t.play(9, "acme", solo(), jobs);
   assert.equal(t.said().length, 6);
+  finish(jobs[1], t.now());
   await t.play(4, "acme", solo(false, "offline"), jobs);
   assert.match(t.said().at(-1), /solo is offline and is the only match/);
 });

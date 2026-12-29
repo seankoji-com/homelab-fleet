@@ -534,6 +534,35 @@
     #jumps {
       display: none;
     }
+    /* Each waiting line: what it asks for, how long it is, and whether it moves. */
+    .lanes {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+      gap: 0 28px;
+      margin-top: 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    .lane {
+      width: 100%;
+      padding: 8px 4px;
+      border-top: 1px solid var(--line);
+      color: var(--pearl);
+      overflow-wrap: anywhere;
+    }
+    .lane > span {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0 10px;
+    }
+    .lane em {
+      font-style: normal;
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .lane small {
+      font-size: 13px;
+    }
     .ranges {
       display: inline-flex;
       gap: 2px;
@@ -806,6 +835,31 @@
         font-size: 12.5px;
       }
     }
+    /* A folded section says what it found, so most of them never need opening. */
+    #days .fold {
+      border-top: 1px solid var(--line);
+    }
+    #days .fold > summary {
+      min-height: 48px;
+      padding: 11px 2px;
+    }
+    .fold > summary small {
+      padding-left: 17px;
+      overflow-wrap: anywhere;
+    }
+    #days .tight :is(td, th) {
+      padding: 7px 0 7px 8px;
+      font-size: 13.5px;
+      vertical-align: top;
+      white-space: normal;
+    }
+    #days .tight :is(td, th):first-child {
+      padding-left: 0;
+      white-space: nowrap;
+    }
+    #days .tight small {
+      font-size: 12px;
+    }
     .split {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
@@ -813,6 +867,10 @@
     }
     #days .split {
       margin-top: 28px;
+    }
+    #days .folds {
+      display: block;
+      margin-top: 14px;
     }
     #days summary {
       cursor: pointer;
@@ -943,6 +1001,21 @@
       .many .machine .strip + small {
         display: none;
       }
+      .lanes {
+        margin-top: 7px;
+      }
+      .lane {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0 8px;
+        min-height: 35px;
+        padding: 4px 2px;
+      }
+      .lane em {
+        font-size: 13.5px;
+      }
       #jumps:not([hidden]) {
         display: flex;
         order: 0;
@@ -1009,6 +1082,7 @@
       <div id="setup"></div>
       <div id="view">
         <div id="summary"><h1>Loading your queue…</h1></div>
+        <div id="lines"></div>
         <p id="spoken" class="sr" role="status"></p>
         <p id="said" class="sr" role="status"></p>
         <nav id="jumps" aria-label="On this page"></nav>
@@ -1299,6 +1373,9 @@
         return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
       return Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h";
     }
+    // For ages that are read at a glance: whole minutes, and never more than has really passed.
+    const briefly = (ms) =>
+      ms < 60000 ? "under a minute" : duration(ms).replace(/ \d+s$/, "");
     // Estimates come from past runs, so they are rounded up and never shown to the second.
     function roughly(ms) {
       const m = Math.ceil(ms / 60000);
@@ -1501,19 +1578,18 @@
       return left.slice(0, Math.max(0, left.length - joined));
     }
     const farewell = (left, at) =>
-      left.length
-        ? " " +
-          listed(
-            left.map(
-              (r) =>
-                r.name +
-                (r.relabelled ? " (labels changed " : " (removed from GitHub ") +
-                duration(at - r.at) +
-                " ago)",
-            ),
-          ) +
-          " could run this too until then."
-        : "";
+      left
+        .slice(0, 3)
+        .map(
+          (r) =>
+            " " +
+            r.name +
+            " could run this too, until " +
+            (r.relabelled ? "its labels changed " : "it was removed from GitHub ") +
+            briefly(at - r.at) +
+            " ago.",
+        )
+        .join("");
 
     // Why one waiting job has not started, and what would change that.
     function explain(j, d, at, slots, deaf = notTaking(d, at)) {
@@ -2189,6 +2265,152 @@
       return null;
     }
 
+    // How each waiting line moves. This rests on jobs that were seen to start, and on nothing that merely gets older: until
+    // another one starts, a line can only look the same or worse. A line is one set of labels, and lines that share a runner
+    // are one pool, because a start in one of them holds up the others.
+    const STANDS = 600000,
+      // Jobs that arrive together. That one of them starts at once shows that a runner was free, not that the line moves.
+      BATCH = 60000;
+    function movement(d, at, causes, over) {
+      const known = d.begun || [...(d.running || []), ...(d.recent || [])],
+        // Both lists are cut off at some length. Nothing can be said about what started before they begin.
+        from =
+          known.length && (d.begun ? d.cut : d.recent?.length >= 60)
+            ? Math.min(
+                ...(d.begun || d.recent).map((j) => j.end ?? j.start ?? Infinity),
+              )
+            : -Infinity,
+        host = new Map(known.map((j) => [j, hostOf(j, d.runners)])),
+        working = new Map((d.running || []).map((j) => [hostOf(j, d.runners), j])),
+        byKey = new Map(d.runners.map((r) => [runnerKey(r), r])),
+        lines = new Map(),
+        pools = [];
+      for (const j of d.queued) {
+        const key = lineKey(j),
+          x = causes.get(j.id);
+        if (!lines.has(key))
+          lines.set(key, { key, jobs: [], open: [], causes: [], keys: new Set() });
+        const l = lines.get(key);
+        l.jobs.push(j);
+        l.causes.push(x);
+        if (x.kind !== "busy" && !x.queue) continue;
+        l.open.push(j);
+        for (const k of (x.queue || x).runners) l.keys.add(k);
+      }
+      const first = (jobs) => jobs.reduce((t, j) => Math.min(t, j.created), at),
+        latest = (rows) => rows.reduce((t, j) => Math.max(t, j.start), -Infinity),
+        begun = known.filter((j) => j.start && j.start <= at),
+        on = (j, keys) => host.get(j) && keys.has(runnerKey(host.get(j)));
+      for (const l of lines.values()) {
+        if (!l.open.length) continue;
+        const p = { lines: [l], keys: new Set(l.keys) };
+        for (const o of pools.filter((o) =>
+          [...l.keys].some((k) => o.keys.has(k)),
+        )) {
+          p.lines.push(...o.lines);
+          o.keys.forEach((k) => p.keys.add(k));
+          pools.splice(pools.indexOf(o), 1);
+        }
+        pools.push(p);
+      }
+      for (const p of pools) {
+        const names = new Set(p.lines.map((l) => l.key)),
+          open = p.lines.flatMap((l) => l.open),
+          oldest = first(open),
+          last = latest(
+            begun.filter((j) => names.has(lineKey(j)) || on(j, p.keys)),
+          ),
+          // Rows of jobs that these runners could have run, also if nothing in their own line waits any more.
+          mine = known.filter(
+            (j) =>
+              names.has(lineKey(j)) ||
+              [...p.keys].some((k) => byKey.get(k) && fit(j, byKey.get(k))),
+          ),
+          left = (j) => j.start ?? j.end ?? at,
+          // Once it has moved: did more jobs join behind the oldest one than have gone since? Before that: is it longer
+          // than it was ten minutes before the oldest one joined, or before the last start if that was later?
+          since = Math.max(last, oldest) - STANDS,
+          growing =
+            open.length > 1 &&
+            (last > oldest + BATCH
+              ? open.filter((j) => j.created > oldest + BATCH).length >
+                mine.filter(
+                  (j) => j.created <= oldest + BATCH && left(j) > oldest + BATCH,
+                ).length
+              : open.length >
+                open.filter((j) => j.created <= since).length +
+                  mine.filter((j) => j.created <= since && left(j) > since).length),
+          crowd = open.length > 1 && at - oldest > grace;
+        for (const l of p.lines) {
+          const joined = first(l.open),
+            // A job from another line counts if it was ahead of this one. A newer one that went first does not.
+            start = latest(
+              begun.filter(
+                (j) =>
+                  lineKey(j) === l.key || (on(j, l.keys) && j.created <= joined),
+              ),
+            ),
+            anchor = Math.max(start, joined),
+            up = [...l.keys].map((k) => byKey.get(k)).filter((r) => r && online(r)),
+            due = up.some((r) => {
+              const j = working.get(r);
+              return j?.p95 && at - j.start <= j.p95;
+            });
+          l.stood = at - anchor;
+          l.moved = start > joined + BATCH;
+          l.growing = growing && crowd;
+          // Once it has moved, a job that is still within its usual time is no reason to call the line stopped.
+          l.still = l.stood > STANDS && !(l.moved && !growing && due);
+          l.behind = l.open.some(over) || (crowd && (growing || l.still));
+          // Every runner has been on a job that Relay can see for all that time, or everything was read.
+          l.sure =
+            (up.length > 0 && up.every((r) => working.get(r)?.start <= anchor)) ||
+            (up.every((r) => !r.busy || working.has(r)) &&
+              !d.incomplete &&
+              !(d.coverage < d.total) &&
+              !d.backfill &&
+              anchor >= from);
+        }
+      }
+      for (const l of lines.values()) Object.assign(l, pace(l, at));
+      return lines;
+    }
+    // The same thing for a row, a headline and a card. `fact` is only what was seen, without a judgement.
+    function pace(l, at) {
+      const n = l.jobs.length,
+        stuck = l.causes.filter((x) => x.blocked).length,
+        say = (state, tone, text, fact = "") => ({ state, tone, text, fact });
+      if (stuck)
+        return say(
+          "blocked",
+          "coral",
+          stuck === n ? "Can’t start" : stuck + " of " + n + " can’t start",
+        );
+      if (!l.open.length)
+        return l.causes.some((x) => x.kind === "starting")
+          ? say("starting", "gold", "Waiting for a new runner")
+          : l.causes.some((x) => x.unsure)
+            ? say("ready", "gold", "A runner looks free")
+            : say("ready", "teal", "A runner is free");
+      const bad = l.behind ? "coral" : "gold",
+        ago = "ast start " + briefly(l.stood) + " ago";
+      if (!l.moved && l.stood <= grace) return say("new", "haze", "Just joined");
+      if (l.still || !l.moved) {
+        const text =
+          (l.sure ? "Nothing started for " : "No start seen for ") +
+          briefly(l.stood);
+        return say(l.still ? "still" : "waiting", bad, text, text + ".");
+      }
+      return l.growing
+        ? say("growing", bad, "Growing, l" + ago, "L" + ago + ".")
+        : say(
+            "moving",
+            l.behind ? "gold" : "teal",
+            (l.stood > STANDS ? "Moving slowly, l" : "Moving, l") + ago,
+            "L" + ago + ".",
+          );
+    }
+
     // The whole queue in one verdict, with the next actions in order of consequence.
     function diagnose(d, at, limit = 900000, stallLimit) {
       const slots = assign(
@@ -2204,6 +2426,7 @@
         groups = new Map();
       rankInLine([...causes.values()]);
       gather([...causes.values()]);
+      const lines = movement(d, at, causes, over);
       const add = (x, j, oldest) => {
         const g = groups.get(x.group),
           cost = x.cost ?? oldest;
@@ -2240,7 +2463,13 @@
           if (g.names.length > 1)
             g.todo = g.todo.replace(/^On .+?, check/, "On each machine, check");
         }
-      for (const g of groups.values()) g.late = g.jobs.some(over);
+      for (const g of groups.values()) {
+        g.late = g.jobs.some(over);
+        const own = new Set(g.start ? [] : g.jobs.map(lineKey));
+        if (g.kind !== "busy" && !g.queue) continue;
+        g.late ||= [...own].some((k) => lines.get(k).behind);
+        if (own.size === 1) g.moves = lines.get([...own][0]).fact;
+      }
       // Biggest cost first: job count times age. What never clears by itself counts five times a queue that is moving.
       const weight = { slow: 1, busy: 1, ready: 0.2, starting: 0.2 },
         actions = [...groups.values()].sort(
@@ -2250,15 +2479,12 @@
         blocked = all.filter((x) => x.blocked).length,
         queued = all.filter((x) => x.kind === "busy" || x.queue),
         e = d.events,
-        delta = e.arrivals - e.starts - e.cancellations,
-        longest = Math.max(0, ...queued.map((x) => x.wait)),
-        behind =
-          queued.length > 0 &&
-          (d.queued.some((j) => {
-            const x = causes.get(j.id);
-            return (x.kind === "busy" || x.queue) && over(j);
-          }) ||
-            (delta > 0 && queued.length > 1 && longest > grace)),
+        late = [...lines.values()].reduce(
+          (n, l) => n + (l.behind ? l.open.length : 0),
+          0,
+        ),
+        behind = late > 0,
+        still = [...lines.values()].some((l) => l.still),
         oldest = d.queued.length
           ? at - Math.min(...d.queued.map((j) => j.created))
           : 0;
@@ -2290,7 +2516,7 @@
         (part && state === "clear"
           ? checked
           : part && state === "busy"
-            ? "None seen falling behind. " + checked
+            ? (still ? "Runners busy. " : "None seen falling behind. ") + checked
             : idle?.verdict) ||
         {
           blocked:
@@ -2300,14 +2526,19 @@
                 ? "It can’t start"
                 : "None can start") +
             (behind
-              ? ", " +
-                queued.length +
-                (queued.length === 1 ? " is" : " are") +
-                " falling behind"
+              ? ", " + late + (late === 1 ? " is" : " are") + " falling behind"
               : "") +
             ".",
-          behind: "Not keeping up.",
-          busy: "Runners busy, not falling behind.",
+          behind:
+            late < queued.length
+              ? late +
+                " of " +
+                queued.length +
+                (late === 1 ? " is" : " are") +
+                " falling behind."
+              : "Not keeping up.",
+          // With nothing starting there is no telling that it will not fall behind.
+          busy: still ? "Runners busy." : "Runners busy, not falling behind.",
           starting: "Waiting for a runner to be created.",
           ready: all.some((x) => x.unsure)
             ? "A matching runner looks free."
@@ -2332,7 +2563,9 @@
         blocked,
         behind,
         oldest,
-        delta,
+        lines,
+        // With one line its own words fit in the headline. More of them are listed below it.
+        pace: lines.size === 1 ? [...lines.values()][0].fact : "",
       };
     }
     // </diagnosis>
@@ -2664,8 +2897,9 @@
           q.length +
           (stale ? (q.length === 1 ? " was" : " were") : "") +
           " waiting, oldest " +
+          "<span>" +
           duration(diag.oldest) +
-          "."
+          ".</span>"
         : partial || (rotating && d.coverage)
           ? "None seen waiting."
           : d.coverage
@@ -2693,6 +2927,13 @@
           : !known || rotating || diag.state !== "clear"
             ? "gold"
             : "teal";
+      // Oldest first, like the list below. One line has its words in the headline already, and on a phone the cards
+      // are enough while no line could move.
+      const lanes = [...diag.lines.values()],
+        phone = innerWidth < 840,
+        shown = phone ? 3 : 8,
+        strip =
+          lanes.length > 1 && !(phone && lanes.every((l) => !l.open.length));
       morph(
         $("summary"),
         "<h1>" +
@@ -2701,7 +2942,11 @@
           mood +
           '">' +
           esc(verdict) +
-          "</span></h1>" +
+          "</span>" +
+          (known && diag.pace
+            ? ' <span class="pace">' + esc(diag.pace) + "</span>"
+            : "") +
+          "</h1>" +
           (known && diag.hint
             ? '<p class="hint">' +
               ticks(diag.hint) +
@@ -2725,13 +2970,15 @@
             ? ', <span class="coral">' + offline + " offline</span>"
             : "") +
           (unknown ? ", " + unknown + " unknown" : "") +
-          ".</b> " +
+          '.</b> <span class="' +
+          (strip ? "wide" : "") +
+          '">' +
           (stale
             ? diag.flow
                 .replace("in the last", "in the")
                 .replace("minutes", "minutes before that")
             : diag.flow) +
-          "</p>" +
+          "</span></p>" +
           (stale
             ? "<p>" +
               (d.paused
@@ -2777,9 +3024,54 @@
             .map((p) => '<p class="coral">' + esc(p.message) + "</p>")
             .join(""),
       );
+      morph(
+        $("lines"),
+        strip
+          ? '<h2 class="sr">Each waiting line</h2><div class="lanes">' +
+              few("labels", lanes, shown)
+                .map(({ key, jobs, tone, text }) => {
+                  const matches = d.runners.filter((r) =>
+                      jobs.some((j) => takes(j, r, d.runners)),
+                    ),
+                    up = matches.filter(online),
+                    idle = up.filter((r) => !r.busy).length,
+                    age = at - jobs[0].created;
+                  return (
+                    '<button class="lane" data-jump="' +
+                    jobs[0].id +
+                    '" data-key="lane-' +
+                    esc(key) +
+                    '"><span><span>' +
+                    runnerTags(jobs[0].labels) +
+                    "</span><small>" +
+                    jobs.length +
+                    '<span class="sr"> waiting</span>, oldest ' +
+                    (age < 60000 ? duration(age) : briefly(age)) +
+                    "</small></span><span>" +
+                    // An old reading says how long a line was. Whether it moves is not known now.
+                    (stale
+                      ? ""
+                      : '<em class="' + tone + '">' + esc(text) + "</em>") +
+                    '<small class="wide">' +
+                    ([
+                      idle && idle + " idle",
+                      up.length > idle && up.length - idle + " busy",
+                      matches.length > up.length &&
+                        matches.length - up.length + " offline",
+                    ]
+                      .filter(Boolean)
+                      .join(", ") || "No runner") +
+                    "</small></span></button>"
+                  );
+                })
+                .join("") +
+              "</div>" +
+              more("labels", lanes.length, shown, "waiting lines")
+          : "",
+      );
       const spoken = $("summary")
         .querySelector("h1")
-        .textContent.replace(/oldest [^.]*/, "");
+        .textContent.replace(/oldest [^.]*|(started|seen) for .*|Last start .*/g, "");
       if ($("spoken").dataset.said !== spoken) {
         $("spoken").dataset.said = spoken;
         $("spoken").textContent = $("summary").querySelector("h1").textContent;
@@ -2837,7 +3129,8 @@
               count(a.jobs.length, "job") +
               ", oldest " +
               duration(a.oldest) +
-              ".</b> ") +
+              ".</b> " +
+              (a.moves ? esc(a.moves) + " " : "")) +
           ticks(a.why) +
           "</p>" +
           (a.todo
@@ -2905,21 +3198,12 @@
           : "",
       );
 
-      // Two pushes can hold jobs with the same names, so a row says which run it belongs to. Without a run number it
-      // does so only where two rows would look the same.
-      const alike = new Map();
+      alike.clear();
       for (const j of [...q, ...d.running]) {
         const key = j.repo + "\n" + j.name;
-        alike.set(key, (alike.get(key) || new Set()).add(j.run));
+        if (!alike.has(key)) alike.set(key, new Map());
+        alike.get(key).set(j.run, j);
       }
-      const runTag = (j) => {
-        const twin = !j.end && alike.get(j.repo + "\n" + j.name)?.size > 1;
-        return j.number
-          ? " #" + j.number + (twin && j.branch ? " on " + esc(j.branch) : "")
-          : twin
-            ? " run …" + String(j.run).slice(-4)
-            : "";
-      };
       const row = (j) => {
         const cause = diag.causes.get(j.id),
           stuck = j.start && !j.end && stalled(j, d, at, d.stall),
@@ -3174,6 +3458,15 @@
               "</b></p><p>" +
               ticks(cause.why) +
               "</p>" +
+              (!j.start && diag.lines.get(lineKey(j))?.fact
+                ? "<p>In this line: " +
+                  esc(
+                    diag.lines
+                      .get(lineKey(j))
+                      .fact.replace(/^./, (c) => c.toLowerCase()),
+                  ) +
+                  "</p>"
+                : "") +
               (cause.place ? "<p>" + esc(cause.place) + "</p>" : "") +
               (cause.todo
                 ? "<p>" +
@@ -3349,54 +3642,9 @@
           : "",
       );
 
-      const pools = new Map();
-      for (const job of q) {
-        const pool = (job.source || "") + ":" + poolOf(job);
-        if (!pools.has(pool)) pools.set(pool, []);
-        pools.get(pool).push(job);
-      }
-      const byLabel = [...pools].sort((a, b) => b[1].length - a[1].length);
       morph(
         $("insight"),
-        (pools.size
-          ? '<h2 class="sep">Waiting by label</h2>' +
-            few("labels", byLabel, 5)
-              .map(([pool, jobs]) => {
-                const matches = d.runners.filter((r) =>
-                    jobs.some((j) => takes(j, r, d.runners)),
-                  ),
-                  up = matches.filter(online),
-                  idle = up.filter((r) => !r.busy).length;
-                return (
-                  '<button class="row" data-jump="' +
-                  jobs[0].id +
-                  '" data-key="pool-' +
-                  esc(pool) +
-                  '"><span>' +
-                  runnerTags(jobs[0].labels) +
-                  "<small>" +
-                  count(jobs.length, "job") +
-                  ", oldest " +
-                  duration(at - jobs[0].created) +
-                  '</small></span><em class="' +
-                  (idle ? "teal" : up.length ? "gold" : "coral") +
-                  '">' +
-                  (matches.length
-                    ? idle +
-                      " idle, " +
-                      (up.length - idle) +
-                      " busy" +
-                      (matches.length > up.length
-                        ? ", " + (matches.length - up.length) + " offline"
-                        : "")
-                    : "No runner") +
-                  "</em></button>"
-                );
-              })
-              .join("") +
-            more("labels", byLabel.length, 5, "label sets")
-          : "") +
-          (saas
+        saas
             ? ""
             : '<article class="ai"><h2>Qwen4 · Local analysis</h2>' +
               (d.insightTime && !stale
@@ -3414,7 +3662,7 @@
                     d.insight ||
                       "No explanation at the moment. The queue above does not depend on it.",
                   )) +
-              "</p></article>"),
+              "</p></article>",
       );
       const failed = d.recent.filter(
           (j) => j.start && outcome(j)[1] === "coral",
@@ -3452,6 +3700,29 @@
       if (!$("days").hidden) trends();
       graph(d);
     }
+    // Two pushes, or two workflows in one push, can hold jobs with the same names. So a row says which run it belongs to,
+    // with as little as tells it apart: its number, then the branch, then the workflow, because GitHub counts runs for
+    // each workflow. If all of that is the same or missing, the end of the run's own ID settles it.
+    const alike = new Map();
+    function runTag(j) {
+      const twins = j.end
+          ? []
+          : [...(alike.get(j.repo + "\n" + j.name)?.values() || [])].filter(
+              (o) => o.run !== j.run,
+            ),
+        same = (...keys) =>
+          twins.some((o) => keys.every((k) => (o[k] || "") === (j[k] || ""))),
+        flow = same("number", "branch") && j.workflow,
+        tail = " run …" + String(j.run).slice(-4);
+      if (!j.number) return twins.length ? tail : "";
+      return (
+        (flow ? " " + esc(j.workflow) : "") +
+        " #" +
+        j.number +
+        (twins.length && j.branch ? " on " + esc(j.branch) : "") +
+        (same("number", "branch", "workflow") ? tail : "")
+      );
+    }
     const mini = (j, at) =>
       '<button class="who" data-job="' +
       j.id +
@@ -3465,6 +3736,7 @@
       duration(at - (j.start || j.created)) +
       "</em><small>" +
       esc(j.repo) +
+      runTag(j) +
       "</small></button>";
     const refocus = (key) =>
       [...document.querySelectorAll("[data-key]")]
@@ -3603,12 +3875,30 @@
           : v >= 60000
             ? Math.round(v / 60000) + "m"
             : Math.round(v / 1000) + "s";
+    // The same width at which wide tables turn into cards.
+    const narrow = () => innerWidth <= 700;
+    const fold = (key, title, found, body) =>
+      narrow()
+        ? '<details class="fold"><summary data-key="fold-' +
+          key +
+          '">' +
+          title +
+          "<small>" +
+          found +
+          "</small></summary>" +
+          body +
+          "</details>"
+        : '<h2 class="sep">' + title + "</h2>" + body;
     // Roles are explicit because a browser may drop them from a table that is laid out as cards.
     const table = (name, heads, rows, stack) =>
       '<div class="scroll" tabindex="0" role="region" aria-label="' +
       name +
       '"><table role="table" class="' +
-      (stack ? "stack" + (heads.length > 6 ? " wide" : "") : "") +
+      (stack === "tight"
+        ? stack
+        : stack
+          ? "stack" + (heads.length > 6 ? " wide" : "")
+          : "") +
       '"><tr role="row">' +
       heads
         .map((h) => '<th scope="col" role="columnheader">' + h + "</th>")
@@ -3645,7 +3935,43 @@
         reach = full && d.period.days === 7 ? ", last 14 days" : "",
         wait = (x) => (full ? x.wait95 : x.wait),
         whole = (v, axis) => (axis && v % 1 ? "" : String(v));
-      const list = table(
+      const day = (x) =>
+        dated(x.until) +
+        (weekly && x.until - x.from < 600000000
+          ? "<small>" +
+            Math.round((x.until - x.from) / 86400000) +
+            " days</small>"
+          : "");
+      const tight = () =>
+        table(
+          weekly ? "Every week" : "Every day",
+          [weekly ? "7 days to" : "24 hours to", "Finished", "19 in 20 started in", "Total wait"],
+          d.days.map((x) => [
+            day(x),
+            (x.n || "—") +
+              (x.failed || x.never
+                ? "<small>" +
+                  [
+                    x.failed && x.failed + " failed",
+                    x.never &&
+                      '<span class="coral">' + x.never + " never started</span>",
+                  ]
+                    .filter(Boolean)
+                    .join(", ") +
+                  "</small>"
+                : ""),
+            duration(x.wait95) +
+              (x.wait == null
+                ? ""
+                : "<small>half in " + duration(x.wait) + "</small>"),
+            (x.waited ? duration(x.waited) : "—") +
+              (x.runtime == null
+                ? ""
+                : "<small>usual run " + duration(x.runtime) + "</small>"),
+          ]),
+          "tight",
+        );
+      const list = full && narrow() ? tight() : table(
         weekly ? "Every week" : "Every day",
         [
           weekly ? "7 days to" : "24 hours to",
@@ -3656,12 +3982,7 @@
           "Usual run",
         ],
         d.days.map((x) => [
-          dated(x.until) +
-            (weekly && x.until - x.from < 600000000
-              ? "<small>" +
-                Math.round((x.until - x.from) / 86400000) +
-                " days</small>"
-              : ""),
+          day(x),
           x.n || "—",
           ...(full
             ? [x.n ? x.failed : "—", [x.never || "—", x.never ? "coral" : ""]]
@@ -3912,10 +4233,28 @@
       );
     }
     function breakdown(d) {
-      const waits = (id, title, rows, name) =>
-        "<div><h2>" +
-        title +
-        "</h2>" +
+      const waits = (id, title, rows, name) => {
+        const [top] = rows,
+          body = waitTable(id, title, rows, name);
+        return narrow()
+          ? fold(
+              id,
+              title,
+              top?.waited
+                ? (Array.isArray(top.label)
+                    ? runnerTags(top.label.length ? top.label : ["self-hosted"])
+                    : esc(top.label)) +
+                    " waited " +
+                    duration(top.waited) +
+                    (rows.length > 1 ? ", the most of " + rows.length : "")
+                : rows.length
+                  ? "No waiting to speak of"
+                  : "No jobs in this period",
+              body,
+            )
+          : "<div><h2>" + title + "</h2>" + body + "</div>";
+      };
+      const waitTable = (id, title, rows, name) =>
         (rows.length
           ? table(
               title,
@@ -3959,8 +4298,7 @@
           rows.length,
           8,
           id === "pools" ? "label sets" : "repositories",
-        ) +
-        "</div>";
+        );
       const accounts = new Set(d.runners.map((r) => r.source)).size;
       const side = (s) =>
         (s.started
@@ -3982,15 +4320,17 @@
             ? '<span class="coral">Waits got longer.</span>'
             : "Little changed.";
       };
-      const jobs = (s) => s.started + s.never;
+      const jobs = (s) => s.started + s.never,
+        down = [...d.runners].sort((a, b) => b.down - a.down)[0],
+        [latest] = d.changes;
       return (
-        '<div class="split">' +
+        '<div class="split' + (narrow() ? " folds" : "") + '">' +
         waits("pools", "Where jobs waited, by label", d.pools, "Labels") +
         waits("repos", "By repository", d.repos, "Repository") +
         "</div>" +
-        '<h2 class="sep">Runners, last ' +
+        fold("runners", 'Runners, last ' +
         d.period.days +
-        " days</h2>" +
+        " days", !down ? "None registered" : down.down > 3600000 ? esc(down.title) + " was offline for " + duration(down.down) : "None was offline for more than an hour",
         table(
           "Runners",
           ["Runner", "Jobs", "Failed", "Busy", "Offline"],
@@ -4020,8 +4360,9 @@
             count(d.unplaced, "job") +
             " ran on a runner that Relay can’t match to one row here."
           : "") +
-        "</p>" +
-        '<h2 class="sep">Did it help?</h2><p>Relay notes when a runner joins, leaves or changes labels, or when what counts as normal changes. It compares the 7 days on each side. Other things may have changed too. Add your own notes for anything else.</p>' +
+        "</p>") +
+        fold("changes", "Did it help?", latest ? "Latest: " + esc(latest.title) + ", " + dated(latest.at) : "No changes noted yet",
+        '<p>Relay notes when a runner joins, leaves or changes labels, or when what counts as normal changes. It compares the 7 days on each side. Other things may have changed too. Add your own notes for anything else.</p>' +
         (saas
           ? '<form class="note-form" method="post" action="/changes"><input type="hidden" name="csrf" value="' +
             esc(app.csrf) +
@@ -4058,7 +4399,7 @@
                   " after. Relay needs 5 on each side.</span>") +
               "</p></div>",
           )
-          .join("") || '<p class="empty">No changes noted yet.</p>')
+          .join("") || '<p class="empty">No changes noted yet.</p>'))
       );
     }
     let range = 7,
@@ -4089,7 +4430,10 @@
     const trendsHash = /^#trends(?:-(30|90))?$/;
     function show(name, push) {
       $("board").hidden = name === "trends";
-      $("summary").hidden = $("jumps").hidden = name === "trends";
+      $("summary").hidden =
+        $("lines").hidden =
+        $("jumps").hidden =
+          name === "trends";
       $("days").hidden = name !== "trends";
       for (const id of ["live", "trends"])
         $(id).setAttribute("aria-pressed", String(id === name));
@@ -4254,8 +4598,14 @@
     };
     addEventListener("pointerover", tip);
     addEventListener("focusin", tip);
+    let wide = !narrow();
     addEventListener("resize", () => {
       if (data?.observed) graph(data);
+      // Turning a phone can change how Trends is laid out.
+      if (wide === narrow()) {
+        wide = !narrow();
+        if (!$("days").hidden) trends();
+      }
     });
     addEventListener("keydown", (e) => {
       const mark = e.target.closest?.("svg g[data-tip]");

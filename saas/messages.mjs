@@ -420,7 +420,7 @@ export function dated(t, now, zone) {
           when +
           ", " +
           ago +
-          ". It has had no newer reading, so it may have changed.\n" +
+          ". It may have changed since.\n" +
           t.text,
       };
 }

@@ -6,6 +6,11 @@ export const FRESH = 180000;
 const GAP = 300000;
 const HOUR = 3600000;
 const DAY = 86400000;
+// More starts than this say no more about whether a line moves.
+const BEGUN = 200;
+
+// Names that a household can choose not to send.
+const OPTIONAL = ["workflow", "branch"];
 
 export class Refused extends Error {
   constructor(status, code, message) {
@@ -99,6 +104,10 @@ export function parse(body) {
       branch: text(j.branch || "", 255, "branch"),
     })),
     gone: list(body.gone || [], 1000, "gone").map((id) => int(id, "gone")),
+    // Which optional names this collector was told to send. Older ones do not say.
+    names: Array.isArray(body.names)
+      ? OPTIONAL.filter((n) => body.names.includes(n))
+      : null,
   };
 }
 
@@ -134,7 +143,17 @@ export function record(db, collector, body, now) {
         "replayed",
         "An equal or newer observation is already stored",
       );
-    const first = !collector.observed;
+    const first = !collector.observed,
+      before = JSON.parse(collector.coverage || "{}").names;
+    // Choosing not to send a name any more is also a reason not to keep it.
+    if (body.names)
+      for (const n of OPTIONAL)
+        if (!body.names.includes(n) && (!before || before.includes(n)))
+          db.run(
+            `UPDATE jobs SET ${n} = '' WHERE workspace = ? AND source = ? AND ${n} <> ''`,
+            ws,
+            source,
+          );
     for (const j of body.jobs)
       db.run(
         `INSERT INTO jobs (workspace, id, source, repo, name, run, labels, runner, status, result, created, start, "end", step, seen, host, number, workflow, branch)
@@ -201,6 +220,7 @@ export function record(db, collector, body, now) {
         pending,
         backfill: body.coverage.backfill,
         runners: !!body.runners,
+        ...(body.names && { names: body.names }),
       }),
       collector.id,
     );
@@ -427,8 +447,9 @@ function onDemand(db, ws, now) {
 }
 
 // Whether an ordinary runner that is away does this kind of work, although runners are, or were, also created for it.
-// Created ones do it if one has started such a job since that runner went away, or if they ran at least five of the
-// last ten and one of them within a week. Otherwise the missing machine is the reason that nothing starts.
+// Created ones do it if three have started such jobs since that runner went away, or if they ran at least five of the
+// last ten and one of them within a week. One or two may be somebody clearing urgent work by hand, and then the missing
+// machine is still the reason that nothing starts.
 function owned(db, ws, j, rows, now) {
   const away = rows.filter(
     (r) =>
@@ -436,7 +457,7 @@ function owned(db, ws, j, rows, now) {
       (r.gone ? r.gone > now - 7 * DAY : r.status === "offline") &&
       fit(j, r),
   );
-  if (!away.length) return false;
+  if (!away.length) return null;
   const lasting = new Set(
       rows
         .filter((r) => !r.ephemeral && (!r.gone || r.seen - r.first > HOUR))
@@ -455,8 +476,12 @@ function owned(db, ws, j, rows, now) {
       .slice(0, 10),
     made = ran.filter((x) => !lasting.has(x.source + "\n" + x.runner)),
     last = Math.max(0, ...made.map((x) => x.start)),
-    since = Math.max(...away.map((r) => r.gone || r.since));
-  return !(last > since || (made.length >= 5 && last > now - 7 * DAY));
+    since = Math.max(...away.map((r) => r.gone || r.since)),
+    stand = new Set(made.filter((x) => x.start > since).map((x) => x.runner));
+  return stand.size >= 3 || (made.length >= 5 && last > now - 7 * DAY)
+    ? null
+    : // Something did step in. It may again, so nobody has to be woken in the first minutes.
+      { helped: stand.size > 0 };
 }
 
 // Runners that served a line until this week: removed from GitHub, or given other labels. One that lasted under an
@@ -617,7 +642,7 @@ export function snapshot(db, ws, now) {
           key,
           demand.some((p) => fit(j, p)) && owned(db, ws, j, rows, now),
         );
-      if (asked.get(key)) j.own = true;
+      if (asked.get(key)) Object.assign(j, { own: true, ...asked.get(key) });
     }
   const n = (text, ...args) => db.get(text, ws, ...args).n,
     from = observed - 600000;
@@ -632,6 +657,20 @@ export function snapshot(db, ws, now) {
     if (s.state === "busy") t[0] += s.ms;
     t[1] += s.ms;
   }
+  // What started, or gave up, since the oldest waiting job joined: enough to say whether its line moves.
+  const begun = queued.length
+    ? db
+        .all(
+          `SELECT source, repo, labels, runner, host, created, start, "end" FROM jobs
+             WHERE workspace = ? AND created > ? AND created <= ? AND coalesce(start, "end") > ? ORDER BY coalesce(start, "end") DESC LIMIT ?`,
+          ws,
+          observed - 14 * DAY,
+          observed,
+          Math.max(queued[0].created - 2 * 600000, observed - DAY),
+          BEGUN,
+        )
+        .map((j) => ({ ...j, labels: JSON.parse(j.labels) }))
+    : [];
   const recent = db
     .all(
       `SELECT * FROM jobs WHERE workspace = ? AND "end" IS NOT NULL ORDER BY "end" DESC LIMIT 60`,
@@ -649,6 +688,8 @@ export function snapshot(db, ws, now) {
     queued,
     running,
     recent,
+    begun,
+    cut: begun.length === BEGUN,
     gone: rows.filter((r) => r.gone && !r.ephemeral && r.gone > now - 7 * DAY),
     left: leavers(db, ws, rows, now).filter((r) => live.has(r.source)),
     demand,

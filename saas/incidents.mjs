@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import {
   count,
   diagnose,
+  briefly,
   duration,
   fit,
   hostOf,
@@ -288,8 +289,17 @@ export function conditions(db, ws, now, open = []) {
     } else if (a.kind === "lost")
       outages.push({ sets: [a.runners], lost: [a] });
     else if (a.kind === "offline") {
-      const since = Math.max(...a.runners.map((k) => off.get(k)?.since ?? at));
-      if (at - since >= BLIP) outages.push({ sets: [a.runners], need: [a] });
+      const since = Math.max(...a.runners.map((k) => off.get(k)?.since ?? at)),
+        // Runners made for one job have done this since the machine went off. The page names the machine at once, but
+        // the message waits as long as one of them usually may take.
+        soon =
+          a.jobs.every((j) => j.helped && at - j.created < 5 * MINUTE) &&
+          !open.some(
+            (i) =>
+              !i.clearing && i.s.members.some((k) => a.runners.includes(k)),
+          );
+      if (at - since >= BLIP && !soon)
+        outages.push({ sets: [a.runners], need: [a] });
     } else if (a.kind === "slow")
       into(slow, "slow:" + source + ":" + a.jobs[0].run, a);
     else if (a.kind === "unmatched") {
@@ -413,6 +423,7 @@ export function conditions(db, ws, now, open = []) {
     const [j, x] = list[0],
       repos = new Set(list.map(([j]) => j.repo)).size,
       size = d.queued.filter((o) => lane(o) === key).length,
+      moves = diag.lines.get(lineKey(j)),
       // A reading that left jobs out can't say what joined or started.
       pace =
         at - j.created >= HOUR && size > 1 && !d.incomplete ? flow(j) : null;
@@ -430,6 +441,17 @@ export function conditions(db, ws, now, open = []) {
         ", " +
         duration(at - j.created) +
         " so far. " +
+        (pace
+          ? ""
+          : moves.moved && !moves.still
+            ? "The last start in this line was " +
+              briefly(moves.stood) +
+              " ago. "
+            : (moves.sure
+                ? "Nothing in this line has started for "
+                : "Relay has seen nothing in this line start for ") +
+              briefly(moves.stood) +
+              ". ") +
         (size > list.length ? size + " jobs are in this line. " : "") +
         (repos > 1 ? "They are in " + repos + " repositories. " : "") +
         x.title +
@@ -470,6 +492,7 @@ export function conditions(db, ws, now, open = []) {
       // Nothing was wrong with the runners that are left, so this may be an ordinary busy moment.
       calm: !x.command && !x.made,
       peak: at - j.created,
+      stood: moves.stood,
       label: lineName(j, true),
     });
   }
@@ -1647,6 +1670,7 @@ export function evaluate(db, ws, now, base) {
           .map((r) => called(r, d.runners)),
       // What the routes may need to hear, worked out per route in notify.mjs.
       list = [],
+      lessons = [],
       hear = (i, state, more = {}, extra = {}) => {
         const stuck = (i.s.jobs || [])
             .map((id) => queue.get(id))
@@ -1796,12 +1820,19 @@ export function evaluate(db, ws, now, base) {
           for (const k of ["slots", "deaf", "holding"]) x.subject[k] = s[k];
         x.subject.peak = Math.max(s.peak || 0, x.peak);
         x.subject.size = Math.max(s.size || 0, x.size);
+        x.subject.stood = Math.max(s.stood || 0, x.stood);
         x.subject.calm = x.calm && !s.slots && s.calm !== false;
         if (x.subject.calm) {
           const again = habits(db, ws, settled, x.subject, x.key, now, d);
           x.todo += again.hint;
-          // A queue well beyond what this line is used to is news at once.
-          x.echo = again.known && x.size < 2 * again.size + 10;
+          // Only more of the same is kept quiet. A queue or a wait well beyond what this line is used to is news at
+          // once, and so is one in which nothing starts for longer than it ever did: that is how a hung runner looks.
+          x.usual = Math.min(HOUR, again.minutes * MINUTE);
+          x.echo =
+            again.known &&
+            x.size < 2 * again.size + 10 &&
+            x.peak < x.usual &&
+            !(again.stood != null && x.stood > again.stood * 1.5);
           x.subject.hushed = x.echo;
         }
       }
@@ -1933,6 +1964,7 @@ export function evaluate(db, ws, now, base) {
             paced: x.paced,
             label: x.label,
             echo: x.echo,
+            usual: x.usual,
           },
           i.s.origin ? { first: i.s.origin.title } : {},
         );
@@ -1997,11 +2029,13 @@ export function evaluate(db, ws, now, base) {
             .join(" "),
           over,
         );
-        const normal = learn(db, ws, s, first, now, d),
+        const learned = learn(db, ws, s, first, now, d),
+          normal = learned.text || "",
           said = {
             title: v.title,
             text: [lasted, v.text, normal].filter(Boolean).join(" "),
           };
+        if (learned.minutes) lessons.push({ i, ...learned });
         hear(
           first,
           "resolved",
@@ -2131,6 +2165,7 @@ export function evaluate(db, ws, now, base) {
       zone: s.quiet.zone,
       holds: s.quiet.on && s.quiet.hold === "all",
     });
+    for (const x of lessons) announce(db, ws, x, now, base, until);
   });
 }
 
@@ -2180,6 +2215,11 @@ function habits(db, ws, s, subject, key, now, d, last = now) {
     long,
     set,
     size: Math.max(0, ...past.map((o) => o.s.size || 0)),
+    // The longest that nothing started in one of them. Alerts from an older Relay did not keep this.
+    stood:
+      n && past.every((o) => o.s.stood != null)
+        ? Math.max(...past.map((o) => o.s.stood))
+        : null,
     learns:
       enough &&
       mine &&
@@ -2204,9 +2244,57 @@ function habits(db, ws, s, subject, key, now, d, last = now) {
           : "",
   };
 }
+// A limit is never raised in silence. Normally the message that the alert is over says so. A route that does not get that
+// message, because the alert was muted or came and went in quiet hours, gets this one instead, once.
+function announce(db, ws, { i, minutes, name, often }, now, base, until) {
+  for (const c of db.all("SELECT id FROM channels WHERE workspace = ?", ws)) {
+    const told = db
+      .all(
+        "SELECT d.body FROM covers k JOIN deliveries d ON d.id = k.delivery WHERE k.incident = ? AND d.channel = ? AND k.event = 'resolved' AND (d.next IS NOT NULL OR d.delivered IS NOT NULL)",
+        i.id,
+        c.id,
+      )
+      .some((d) =>
+        JSON.parse(d.body).text.includes("up to " + minutes + " minutes"),
+      );
+    if (told) continue;
+    db.run(
+      "INSERT INTO deliveries (id, workspace, channel, incident, event, body, created, next, held) VALUES (?,?,?,?,'learned',?,?,?,?)",
+      randomUUID(),
+      ws,
+      c.id,
+      "learned:" + i.id,
+      JSON.stringify({
+        event: "learned",
+        title:
+          "Relay now treats waits of up to " +
+          minutes +
+          " minutes as normal for " +
+          name.replaceAll("`", ""),
+        text:
+          often +
+          (i.muted ? "You had muted these alerts. " : "") +
+          "Longer waits are still reported. You can change this in Settings, under Normal waits.",
+        url: base + "/settings#normal",
+        // The last of the alerts it was learned from.
+        incident: {
+          id: i.id,
+          event: "learned",
+          kind: i.kind,
+          opened: new Date(i.opened).toISOString(),
+          title: i.title.replaceAll("`", ""),
+          url: base + "/alerts/" + i.id,
+        },
+      }),
+      now,
+      until ?? now,
+      until,
+    );
+  }
+}
 // Allows for a habit once it is one, and returns what to say about it.
 function learn(db, ws, s, i, now, d) {
-  if (i.kind !== "wait" || !i.s.pool || !d) return "";
+  if (i.kind !== "wait" || !i.s.pool || !d) return {};
   const h = habits(db, ws, s, i.s, i.key, now, d, i.opened),
     was = Math.round(h.limit / MINUTE),
     name = lineName(i.s.wants[0], true).slice(" for ".length),
@@ -2220,17 +2308,20 @@ function learn(db, ws, s, i, now, d) {
       ". ";
   if (!h.learns)
     // Said once, when it starts to hold.
-    return h.known && h.n === ROUTINE
-      ? often +
-          (h.left.length
-            ? "Relay does not take that as normal, because " +
-              listed(h.left) +
-              " left this line within the last week. If it is meant to stay like this, say on this alert’s page what wait is normal now. Until then"
-            : h.long
-              ? "Relay never takes a wait of about an hour as normal by itself. If it is fine here, say so on this alert’s page. Until then"
-              : "Until it is clear whether that is usual here,") +
-          " you hear about it at most once a day, unless a job waits for an hour or many more jobs join."
-      : "";
+    return {
+      text:
+        h.known && h.n === ROUTINE
+          ? often +
+            (h.left.length
+              ? "Relay does not take that as normal, because " +
+                listed(h.left) +
+                " left this line within the last week. If it is meant to stay like this, say on this alert’s page what wait is normal now. Until then"
+              : h.long
+                ? "Relay never takes a wait of about an hour as normal by itself. If it is fine here, say so on this alert’s page. Until then"
+                : "Until it is clear whether that is usual here,") +
+            " you hear about it at most once a day, unless a job waits longer than that, nothing starts for longer than usual or many more jobs join."
+          : "",
+    };
   const key = i.s.source + ":" + i.s.pool;
   setLine(db, ws, key, {
     minutes: h.minutes,
@@ -2248,19 +2339,23 @@ function learn(db, ws, s, i, now, d) {
       name.replaceAll("`", "") +
       (h.set ? ", was " + h.set.minutes : ""),
   );
-  return (
-    often +
-    "From now on Relay treats up to " +
-    h.minutes +
-    " minutes as normal for " +
-    name +
-    (h.set
-      ? ". That was " +
-        h.set.minutes +
-        " minutes, so this line is getting slower. If you did not expect that, another runner would help"
-      : "") +
-    ". You can change the limit on this alert’s page."
-  );
+  return {
+    minutes: h.minutes,
+    name,
+    often,
+    text:
+      often +
+      "From now on Relay treats up to " +
+      h.minutes +
+      " minutes as normal for " +
+      name +
+      (h.set
+        ? ". That was " +
+          h.set.minutes +
+          " minutes, so this line is getting slower. If you did not expect that, another runner would help"
+        : "") +
+      ". You can change the limit on this alert’s page.",
+  };
 }
 // Settings a household can change from the page where the question comes up. Every change is dated in Trends.
 export function setLine(db, ws, key, value) {

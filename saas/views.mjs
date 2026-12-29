@@ -130,6 +130,9 @@ const field = (label, name, attrs = "", hint = "") =>
 const problem = (error) =>
   error && h`<p class="error" role="alert">${error}</p>`;
 
+// Said the same way wherever somebody decides about it.
+const SENT =
+  "Repository, job, step and runner names, run numbers, labels, results and times.";
 export const landing = (ctx) =>
   layout(
     ctx,
@@ -143,7 +146,7 @@ export const landing = (ctx) =>
 <div><h2>Alerts you can believe</h2><p>One alert per problem, however many pushes or repositories hit it, and another word if the queue really gets worse. “Recovered” means Relay saw it fixed. A cancelled job or a removed runner is reported as exactly that. Send alerts to ntfy, Discord, Slack or your own webhook, and set quiet hours for machines that sleep.</p></div>
 <div><h2>History you can act on</h2><p>See which labels cost the most waiting, how long each machine was down, which jobs never ran, and what changed after you added a runner. History goes back 90 days.</p></div></section>
 <section class="split"><div><h2>Why not GitHub’s runner page?</h2><p>It is free and shows which runners are online now. It does not say why a job is waiting, message you, or keep a history. If you only look now and then, you may not need Relay.</p></div>
-<div><h2>What leaves your machine</h2><p>Repository, workflow, branch, job, step and runner names, run numbers, labels, results and times. Your GitHub token stays on your machine. Relay never receives code, logs or secrets.</p></div></section>`,
+<div><h2>What leaves your machine</h2><p>${SENT} Workflow and branch names go too, but only if you say so. Your GitHub token stays on your machine. Relay never receives code, logs or secrets.</p></div></section>`,
   );
 
 export const signup = (ctx, v = {}, error) =>
@@ -232,7 +235,7 @@ export const failure = (ctx, title, message) =>
     h`<div class="card narrow"><h1>${title}</h1><p>${message}</p><p><a href="/">Go to Relay</a></p></div>`,
   );
 
-export const connect = (ctx, { code, owner, base, collectors }) =>
+export const connect = (ctx, { code, owner, names, base, collectors }) =>
   layout(
     ctx,
     "Connect your runners",
@@ -242,12 +245,13 @@ export const connect = (ctx, { code, owner, base, collectors }) =>
 <table class="plain"><tr><th scope="col">Runners belong to</th><th scope="col">Permissions, all read-only</th></tr><tr><td>An organisation</td><td>Repository <b>Actions</b>, organisation <b>Self-hosted runners</b></td></tr><tr><td>Your own account</td><td>Repository <b>Actions</b> and <b>Administration</b></td></tr></table>
 <p class="note">Keep the token for the next step. It stays on your machine and is never sent to Relay. If your organisation also has runners registered to single repositories, grant <b>Administration</b> too and add <code>--repos name,name</code> to the pair command.</p></li>
 <li><h2>Pair a machine that stays on</h2><p>It needs Node 22 or later. It can be one of your runners.</p>
-<form method="post" action="/connect" class="inline">${ctx.csrf}${field("GitHub account or organisation", "owner", 'required pattern="[A-Za-z0-9][A-Za-z0-9\\-]{0,38}" autocomplete="off" spellcheck="false" value="' + esc(owner) + '"')}<button class="${code ? "quiet" : "button"}">${code ? "New code" : "Create pairing code"}</button></form>
+<div class="sends"><p><b>What it sends to Relay:</b> ${SENT}</p><p><b>What it never sends:</b> your GitHub token, code, logs or secrets.</p></div>
+<form method="post" action="/connect" class="inline">${ctx.csrf}<label class="check"><input type="checkbox" name="names" value="1" ${names ? raw("checked") : ""}><span>Also send workflow and branch names. They tell apart jobs with the same name. A branch can be named after something you have not announced. You can change this later.</span></label>${field("GitHub account or organisation", "owner", 'required pattern="[A-Za-z0-9][A-Za-z0-9\\-]{0,38}" autocomplete="off" spellcheck="false" value="' + esc(owner) + '"')}<button class="${code ? "quiet" : "button"}">${code ? "New code" : "Create pairing code"}</button></form>
 ${
   code &&
   h`${command(`mkdir -p ~/relay && cd ~/relay
 curl -fsS ${base}/collector.mjs -o relay-collector.mjs
-node relay-collector.mjs pair --server ${base} --owner ${owner} --code ${code}`)}<p class="note">The code works once, for 15 minutes, for this household only. The script asks for your GitHub token and checks it before using the code.</p>`
+node relay-collector.mjs pair --server ${base} --owner ${owner} --code ${code} --names ${names ? "on" : "off"}`)}<p class="note">The code works once, for 15 minutes, for this household only. The script asks for your GitHub token and checks it before using the code.</p>`
 }</li>
 <li><h2>Start it, and keep it running</h2>${command("node relay-collector.mjs run")}<p>Once you see data below, press Ctrl+C and set it to start with the machine:</p>${command("node relay-collector.mjs service")}<p class="note">This writes a systemd, launchd or Task Scheduler entry and prints the command that turns it on.</p></li>
 </ol>
@@ -411,7 +415,7 @@ const outlook = (ctx, i, deliveries, routes) => {
       line =
         d?.held > ctx.now
           ? h`Held for quiet hours, with current details when it goes. It goes out at ${when(d.next)}.`
-          : d?.error
+          : d?.error && !x.back
             ? h`<span class="coral">Not delivered yet: ${d.error}.</span> Relay keeps the message current and tries again at ${when(d.next)}.`
             : x.why
               ? h`${x.why}${x.what && x.next && h` ${x.what} ${when(x.next)}.`}`
@@ -425,6 +429,9 @@ const outlook = (ctx, i, deliveries, routes) => {
       : h`<p>You have no alert route, so this shows only here. <a href="/settings#alerts">Add a route</a></p>`
   }`;
 };
+// Messages send the reader to the alert's page. On that page the same words have to say where to look.
+const HERE = "on this alert’s page";
+const here = (s) => s.replaceAll(HERE, "below");
 // Two answers that stop the next alert like this one, not only this one.
 const usual = (ctx, i, s, prefs) => {
   const idle = Object.entries(s.deaf || {})
@@ -437,7 +444,13 @@ const usual = (ctx, i, s, prefs) => {
     return h`<form class="card callout" method="post" action="/alerts/${i.id}/idle">${ctx.csrf}<input type="hidden" name="again" value="1"><p><b>Does ${listed(kept)} still run work from ${listed([...new Set(s.wants.map((w) => w.repo))])}?</b> You keep ${kept.length === 1 ? "it" : "them"} for certain jobs, and Relay counted this work among them because ${kept.length === 1 ? "it has" : "they have"} run it before. If that has changed, Relay leaves it to your other runners.</p><button class="quiet">Not any more</button></form>`;
   const set = prefs.lines[s.source + ":" + s.pool];
   // Nobody means to wait for hours, so it is not offered then.
-  if (i.kind !== "wait" || !s.pool || (!set && s.peak > 7200000)) return "";
+  // Unless the advice above it says that this is the place to do it.
+  if (
+    i.kind !== "wait" ||
+    !s.pool ||
+    (!set && s.peak > 7200000 && (i.resolved || !i.todo.includes(HERE)))
+  )
+    return "";
   const // Room above the longest wait of this alert, in steps of five minutes.
     room = Math.min(
       1440,
@@ -493,7 +506,7 @@ export const incident = (
 <p class="lead ${i.outcome === "recovered" || i.clearing || inLine ? "teal" : i.resolved || i.idle ? "" : "coral"}">${state(i, ctx.now)}.${i.repeats > 0 && " It has come back " + count(i.repeats, "time") + "."}</p>
 ${!i.resolved && i.idle && h`<p>No job is waiting on this now, but Relay has not seen it fixed.</p>`}${!i.resolved && i.clearing && h`<p>It looks fixed. Relay is making sure before it says so.</p>`}
 ${!i.resolved && s.habit > 0 && h`<div class="card callout"><p><b>Is this machine meant to be off at this time?</b> Quiet hours stop these alerts and keep the ones about stuck jobs.</p><a class="button" href="/settings#quiet">Set quiet hours</a></div>`}
-<div class="card"><h2>${i.resolved ? "What happened" : i.idle || i.clearing ? "When it was last a problem" : "What is happening"}</h2><p>${ticks(i.why)}</p>${i.resolved && i.ending && h`<p><b>${ticks(i.ending)}</b></p>`}${!i.resolved && h`<h2>What to do</h2><p>${ticks(i.todo)}</p>${i.command && command(i.command)}`}
+<div class="card"><h2>${i.resolved ? "What happened" : i.idle || i.clearing ? "When it was last a problem" : "What is happening"}</h2><p>${ticks(i.why)}</p>${i.resolved && i.ending && h`<p><b>${ticks(i.ending)}</b></p>`}${!i.resolved && h`<h2>What to do</h2><p>${ticks(here(i.todo))}</p>${i.command && command(i.command)}`}
 ${s.job && !i.resolved && !i.idle && h`<p><a href="/#job-${s.job}">Show ${s.name || "the job"} in the queue</a></p>`}</div>
 ${related.length > 0 && h`<h2>Came up at the same time</h2><p class="note">Relay can’t see whether they share a cause, so each keeps its own alert.</p><ul class="list">${related.map((r) => line(r, ctx.now))}</ul>`}
 ${outlook(ctx, i, deliveries, routes)}
@@ -513,9 +526,24 @@ export const models = [
   ["laptop-16", "Laptop, 16 inch"],
   ["desktop", "All-in-one"],
 ];
+const sends = (names) =>
+  names === "always"
+    ? "Sends workflow and branch names. A newer collector lets you choose."
+    : names === "never"
+      ? "Does not send workflow or branch names. A newer collector sends them only if you turn them on."
+      : names.length
+        ? "Sends " + names.join(" and ") + " names, as you chose"
+        : "Does not send workflow or branch names";
+// What leaves the household's machine, how to change it, and what an update would and would not add.
+const choose = (base, collectors) => {
+  const old = collectors.some((c) => typeof c.names === "string");
+  return h`<details ${old && raw("open")}><summary>What is sent, and how to change it</summary><p>${SENT} Never your GitHub token, code, logs or secrets.</p>
+<p>Workflow and branch names are your choice. They tell apart jobs with the same name. On the collector’s machine, in its folder, run one of these. It counts from the next reading, and turning names off also clears the ones Relay has stored.</p>${command("node relay-collector.mjs names on")}${command("node relay-collector.mjs names off")}
+${old && h`<p><b>An older collector is connected.</b> It keeps working. To choose, download the new one over it and restart it. The new one adds run numbers, and sends no workflow or branch names until you turn them on.</p>${command(`curl -fsS ${base}/collector.mjs -o relay-collector.mjs`)}`}</details>`;
+};
 export const settings = (
   ctx,
-  { collectors, channels, prefs, runners, sub, users, pending },
+  { base, collectors, channels, prefs, runners, sub, users, pending },
 ) =>
   layout(
     ctx,
@@ -527,9 +555,9 @@ ${
   collectors.length
     ? h`<ul class="rows">${collectors.map((c) => {
         const p = c.problem && JSON.parse(c.problem);
-        return h`<li><span><b>${c.source}</b><small>${c.machine} · ${c.contact ? "heard from " + duration(ctx.now - c.contact) + " ago" : "not started"}</small>${p && h`<small class="coral">${p.message}</small>`}</span>
+        return h`<li><span><b>${c.source}</b><small>${c.machine} · ${c.contact ? "heard from " + duration(ctx.now - c.contact) + " ago" : "not started"}</small><small>${sends(c.names)}</small>${p && h`<small class="coral">${p.message}</small>`}</span>
 <form method="post" action="/collectors/${c.id}/revoke">${ctx.csrf}<button class="quiet" data-confirm="Disconnect?">Disconnect<span class="sr"> ${c.source}</span></button></form></li>`;
-      })}</ul><p class="note">Disconnecting stops that machine from sending at once. Its history stays.</p>`
+      })}</ul><p class="note">Disconnecting stops that machine from sending at once. Its history stays.</p>${choose(base, collectors)}`
     : h`<p>No machine is connected.</p>`
 }</section>
 <section id="alerts" class="card"><h2>Where alerts go</h2>
