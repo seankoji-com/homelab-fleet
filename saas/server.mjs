@@ -634,18 +634,17 @@ export function createRelay({
           ),
         );
       case "GET /connect": {
-        const c = codes.get(me.hash),
-          list = collectors();
+        const list = collectors(),
+          last = codes.get(me.hash),
+          // Once a machine has used the code, the next visit is about another account. Nothing was chosen for that one.
+          c = list.some((x) => x.created > last?.made) ? null : last;
         return page(
           view.connect(ctx, {
             base: origin,
             collectors: list,
             owner: c?.owner || "",
             names: !!c?.names,
-            code:
-              c && c.expires > now && !list.some((x) => x.created > c.made)
-                ? c.code
-                : "",
+            code: c && c.expires > now ? c.code : "",
           }),
         );
       }
@@ -658,21 +657,39 @@ export function createRelay({
           );
         else if (!entitled)
           flash("Restart your plan before connecting a machine.", true);
-        else
+        else {
+          // The box was ticked for the account that the page was about. That is no yes for a different one.
+          const other =
+            form.for && form.for.toLowerCase() !== owner.toLowerCase();
+          if (other && form.names === "1")
+            flash(
+              "Workflow and branch names are off for " +
+                owner +
+                ". You chose them for " +
+                form.for +
+                " only. Tick the box if you want them here too.",
+            );
           codes.set(me.hash, {
             owner,
-            names: form.names === "1",
+            names: form.names === "1" && !other,
             code: accounts.pairCode(ws, now),
             made: now,
             expires: now + 900000,
           });
+        }
         return go("/connect");
       }
       // The box changed while a command was on the page. The code in that command stops working, so a copy of it cannot
       // send what the box now says no to, and the page gets a new one.
       case "POST /connect/names": {
         const c = codes.get(me.hash);
-        if (!c || !entitled) return data({ command: null });
+        // Another tab has asked for a different account since. A choice made here is not about that one.
+        if (
+          !c ||
+          !entitled ||
+          (form.for && form.for.toLowerCase() !== c.owner.toLowerCase())
+        )
+          return data({ command: null });
         c.names = form.names === "1";
         const paired = collectors().find((x) => x.created > c.made);
         if (paired)
@@ -691,7 +708,7 @@ export function createRelay({
         });
         return data({
           names: c.names,
-          choice: view.choice(c.names),
+          choice: view.choice(c.names, c.owner),
           command: view.pairing({ base: origin, ...c }),
         });
       }

@@ -82,6 +82,8 @@ export const limits = (s) =>
       ]),
   );
 const lined = (s, j) => limitOf(j, { limits: limits(s) }, s.longWait * MINUTE);
+// The lines that a long-wait alert speaks for. It is more than one if the same runners hold them all up.
+const linesOf = (i) => i.s.lines || [i.s.source + ":" + i.s.pool];
 // The jobs an alert is about, as a line. Older alerts did not keep their labels.
 const lineOf = (i) => ({
   source: i.s.source,
@@ -318,6 +320,20 @@ export function conditions(db, ws, now, open = []) {
   }
   for (const [key, list] of slow) {
     const jobs = list.flatMap((a) => a.jobs);
+    // The alert about the jobs waiting behind it has named it from the start, and asked for the same thing to be checked.
+    if (
+      !open.some((i) => i.key === key) &&
+      jobs.every((j) =>
+        open.some(
+          (i) =>
+            i.kind === "wait" &&
+            !i.muted &&
+            !i.s.hushed &&
+            i.s.holders?.includes(j.id),
+        ),
+      )
+    )
+      continue;
     add(key, {
       kind: "slow",
       title:
@@ -408,6 +424,81 @@ export function conditions(db, ws, now, open = []) {
         ".",
     };
   };
+  // One alert for several lines behind the same runners. It names the runners, because those are what the lines share.
+  const jointly = (keys, set, shared) => {
+    const parts = keys.map((k) => pools.get(k)),
+      all = parts.flat().sort(([a], [b]) => a.created - b.created),
+      lines = parts.map(([[j]]) => diag.lines.get(lineKey(j))),
+      // The line it was opened for decides what is long, as it did then.
+      [[[j, x]]] = parts,
+      moves = diag.lines.get(lineKey(j)),
+      runners = d.runners.filter((r) => set.has(runnerKey(r))),
+      names = listed(
+        runners.map((r) => called(r, d.runners)),
+        4,
+      ),
+      one = runners.length === 1,
+      held = lines.every((l) => l.held),
+      stalled = lines.some((l) => l.overdue),
+      stood = Math.max(...lines.map((l) => l.stood)),
+      gave = lines.reduce((n, l) => n + (l.stale ? l.gave : 0), 0),
+      size = lines.reduce((n, l) => n + l.jobs.length, 0),
+      minutes = Math.round(most(j) / MINUTE) + " minutes",
+      [first] = all[0];
+    return {
+      kind: "wait",
+      title: held
+        ? "Nothing new has started on " + names + " for over " + minutes
+        : count(all.length, "job") +
+          " for " +
+          names +
+          " waiting over " +
+          minutes,
+      why:
+        "Jobs" +
+        parts.map(([[j]]) => lineName(j, true, shared(j))).join(", and jobs") +
+        ", wait for " +
+        (one ? "the same runner. " : "the same runners. ") +
+        (moves.holding && !x.made ? moves.holding + " " : "") +
+        (gave ? count(gave, "earlier job") + " gave up while waiting. " : "") +
+        "Oldest now is " +
+        first.name +
+        ", " +
+        duration(at - first.created) +
+        " so far. " +
+        size +
+        " jobs are waiting in all. " +
+        (moves.holding && !x.made ? "" : x.title + ". ") +
+        x.why,
+      todo:
+        held && !x.made && !x.spare
+          ? "Check what " +
+            names +
+            (one ? " is" : " are") +
+            " running. If it has stopped, cancel it in GitHub or restart that runner’s service. If it is just long, " +
+            (x.command
+              ? x.todo[0].toLowerCase() + x.todo.slice(1)
+              : "add another runner that can take these jobs.")
+          : x.todo,
+      command: x.command || "",
+      subject: {
+        ...subject(all.map(([j]) => j)),
+        pool: poolOf(j),
+        left: x.left || [],
+        twin: shared(j),
+        lines: keys.map(named),
+        holders: moves.holders,
+        stalled: stalled ? at - stood : undefined,
+      },
+      size,
+      paced: true,
+      // What is learned from it is learned for the line it goes by, from the jobs of that line.
+      calm: !x.command && !x.made && !stalled,
+      peak: stalled ? stood : at - j.created,
+      stood,
+      label: " for " + names,
+    };
+  };
   // The earliest "it is back, and Relay tells you if nothing starts" that is still the last word on some route.
   const promised = (id) => {
     const last = new Map(
@@ -430,6 +521,34 @@ export function conditions(db, ws, now, open = []) {
     for (const key of x.pools)
       if (!open.some((i) => i.key === key)) pools.delete(key);
   }
+  // Lines behind runners that are all held by the same jobs have one cause and one thing to check, so they share an alert.
+  // Once they do they keep it, or the backlog would be reported again when the runners are free.
+  const groups = [],
+    named = (key) => key.slice("wait:".length);
+  for (const [key, list] of pools) {
+    const g = {
+        keys: [key],
+        runners: new Set(list.flatMap(([, x]) => x.runners)),
+        held: diag.lines.get(named(key)).held,
+      },
+      kin = groups.filter(
+        (o) =>
+          [...o.runners].some((r) => g.runners.has(r)) &&
+          ((o.held && g.held) ||
+            open.some(
+              (i) =>
+                i.kind === "wait" &&
+                [key, ...o.keys].every((k) => linesOf(i).includes(named(k))),
+            )),
+      );
+    for (const o of kin) {
+      g.keys.unshift(...o.keys);
+      o.runners.forEach((r) => g.runners.add(r));
+      g.held &&= o.held;
+      groups.splice(groups.indexOf(o), 1);
+    }
+    groups.push(g);
+  }
   const several =
     new Set([
       ...pools.keys(),
@@ -443,11 +562,33 @@ export function conditions(db, ws, now, open = []) {
     ]),
     shared = (j) =>
       [...known].some((k) => k !== lane(j) && k.endsWith(":" + poolOf(j)));
-  for (const [key, list] of pools) {
-    const [j, x] = list[0],
+  for (const g of groups) {
+    // An alert that is open for one of these lines carries on, also while only another one of its lines waits. So does one
+    // about the very jobs that hold these runners now, or lines that take turns would each report them.
+    const own = g.keys.map(named),
+      holders = diag.lines.get(own[0]).holders,
+      kept = [
+        (i) => g.keys.includes(i.key),
+        (i) => linesOf(i).some((l) => own.includes(l)),
+        (i) =>
+          g.held &&
+          i.s.holders?.length &&
+          i.s.holders.every((id) => holders.includes(id)),
+      ]
+        .map((test) => open.find((i) => i.kind === "wait" && test(i)))
+        .find(Boolean),
+      key = kept?.key || g.keys[0];
+    if (g.keys.length > 1) {
+      // Its own line first, so the words do not change places from one reading to the next.
+      g.keys.sort((a, b) => (b === key) - (a === key));
+      add(key, jointly(g.keys, g.runners, shared));
+      continue;
+    }
+    const list = pools.get(g.keys[0]),
+      [j, x] = list[0],
       twin = shared(j),
       repos = new Set(list.map(([j]) => j.repo)).size,
-      size = d.queued.filter((o) => lane(o) === key).length,
+      size = d.queued.filter((o) => own.includes(lineKey(o))).length,
       moves = diag.lines.get(lineKey(j)),
       // A reading that left jobs out can't say what joined or started.
       // Every job here gave up before its time, for example because a newer push cancelled it. None of them waited for
@@ -483,7 +624,11 @@ export function conditions(db, ws, now, open = []) {
         (stalled
           ? stood +
             (moves.gave
-              ? count(moves.gave, "earlier job") + " gave up while waiting. "
+              ? count(moves.gave, "earlier job") +
+                " gave up while waiting" +
+                (moves.paused
+                  ? ", and nobody waited for part of that time. "
+                  : ". ")
               : "") +
             "Oldest now is "
           : "Oldest is ") +
@@ -509,8 +654,8 @@ export function conditions(db, ws, now, open = []) {
           : "") +
         (size > list.length ? size + " jobs are in this line. " : "") +
         (repos > 1 ? "They are in " + repos + " repositories. " : "") +
-        x.title +
-        ". " +
+        (moves.holding && !x.made ? moves.holding : x.title + ".") +
+        " " +
         x.why +
         (pace ? pace.text : ""),
       todo:
@@ -543,6 +688,8 @@ export function conditions(db, ws, now, open = []) {
         pool: poolOf(j),
         left: x.left || [],
         twin,
+        lines: own,
+        holders: moves.holders,
         // Since when nothing has started, if no job was there for all of that time.
         stalled: stalled ? at - moves.stood : undefined,
       },
@@ -550,7 +697,7 @@ export function conditions(db, ws, now, open = []) {
       paced: true,
       // Nothing was wrong with the runners that are left, so this may be an ordinary busy moment. A line that only gets
       // shorter because its jobs give up is not one.
-      calm: !x.command && !x.made && !stalled,
+      calm: !x.command && !x.made && !stalled && key === g.keys[0],
       peak: waited,
       stood: moves.stood,
       label: lineName(j, true, twin),
@@ -1312,8 +1459,7 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
       [...d.queued, ...unseen].some(
         (j) =>
           !claimed.has(j.id) &&
-          (j.source || "") === source &&
-          poolOf(j) === i.s.pool &&
+          linesOf(i).includes(lineKey(j)) &&
           d.observed - j.created > lined(s, j) / 2,
       );
   // The same jobs, now explained by another open incident.
@@ -1365,17 +1511,16 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
   }
   if (stuck.length && i.kind === "wait" && i.s.stalled) {
     // The jobs in it are young. What was wrong is that nothing started, so that is what has to change.
-    const key = i.key.slice("wait:".length),
-      line = d.lines.get(key);
+    const lines = linesOf(i),
+      left = lines.map((k) => d.lines.get(k)).filter((l) => l?.open.length);
     // A start is the turn, but it is not over while one of these jobs still waits.
-    if (d.waits?.[key]?.start > i.s.stalled)
+    if (lines.some((k) => d.waits?.[k]?.start > i.s.stalled))
       return {
         state: "settling",
         text: "Jobs in this line are starting again.",
       };
-    return line?.open.length &&
-      !line.overdue &&
-      line.stood <= lined(s, asJob(stuck[0]))
+    return left.length &&
+      left.every((l) => !l.overdue && l.waited <= lined(s, l.jobs[0]))
       ? { state: "rules", text: "Your new limit allows this wait." }
       : { state: "hold" };
   }
@@ -1900,10 +2045,18 @@ export function evaluate(db, ws, now, base) {
         // An idle runner this alert began with is not forgotten while it is out of sight.
         if (s.slots)
           for (const k of ["slots", "deaf", "holding"]) x.subject[k] = s[k];
+        // What held the runners when it was opened, and every line it has spoken for since.
+        if (old) x.subject.holders = s.holders;
+        if (s.lines)
+          x.subject.lines = [...new Set([...s.lines, ...x.subject.lines])];
         x.subject.peak = Math.max(s.peak || 0, x.peak);
         x.subject.size = Math.max(s.size || 0, x.size);
         x.subject.stood = Math.max(s.stood || 0, x.stood);
-        x.subject.calm = x.calm && !s.slots && s.calm !== false;
+        x.subject.calm =
+          x.calm &&
+          !s.slots &&
+          s.calm !== false &&
+          x.key === "wait:" + x.subject.source + ":" + x.subject.pool;
         if (x.subject.calm) {
           const again = habits(db, ws, settled, x.subject, x.key, now, d);
           x.todo += again.hint;
@@ -1967,7 +2120,10 @@ export function evaluate(db, ws, now, base) {
           more = {
             clearing: null,
             idle: null,
-            repeats: old.repeats + (old.idle ? 1 : 0),
+            // A pause between two pushes is not the problem coming back. It never went.
+            repeats:
+              old.repeats +
+              (old.idle && !(old.s.stalled && x.subject.stalled) ? 1 : 0),
             // Muting covers the problem as it was. A new cause is worth hearing about once.
             muted: news ? null : old.muted,
           },
@@ -2140,7 +2296,13 @@ export function evaluate(db, ws, now, base) {
           },
         );
       } else if (v.state === "idle") {
-        const since = i.idle ?? now;
+        const since = i.idle ?? now,
+          // While the job that holds the runners is still there, the next push will wait for it as well.
+          lull =
+            first.s.stalled &&
+            first.s.holders?.some((id) => d.running.some((j) => j.id === id))
+              ? HOUR
+              : LULL;
         if (!i.idle) set(i, { idle: now, clearing: null, ...plainly(i) });
         if (now - since >= (KEEP[first.kind] ?? DAY))
           close(
@@ -2152,7 +2314,7 @@ export function evaluate(db, ws, now, base) {
           hear(
             first,
             "ended",
-            { settled: now - since >= LULL, settles: since + LULL },
+            { settled: now - since >= lull, settles: since + lull },
             {
               dropped: v.dropped,
               // The cause is still watched. How soon Relay speaks up next depends on the route, so notify.mjs adds that.

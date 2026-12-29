@@ -8,6 +8,7 @@ import {
   duration,
   fit,
   hostOf,
+  lineKey,
   listed,
   poolOf,
   runnerKey,
@@ -123,7 +124,7 @@ export function history(db, ws, now, range = 7) {
     return { from: start, until, ...stats(rows, start, until) };
   });
   const recent = rows.filter((j) => settled(j) > from || j.end > from);
-  const split = (key, label = key) => {
+  const split = (key, label = key, more = () => ({})) => {
     const groups = new Map(),
       old = new Map(),
       into = (map, j) =>
@@ -134,6 +135,7 @@ export function history(db, ws, now, range = 7) {
       .map(([name, list]) => ({
         name,
         label: label(list[0]),
+        ...more(list[0]),
         samples: [
           ...new Map(
             list.map((j) => [
@@ -158,8 +160,11 @@ export function history(db, ws, now, range = 7) {
       .sort((a, b) => b.waited - a.waited || b.n - a.n)
       .slice(0, 100);
   };
-  const pools = split(poolOf, (j) =>
-      j.labels.filter((l) => l.toLowerCase() !== "self-hosted"),
+  // Two accounts can ask for the same labels, and no runner serves both.
+  const pools = split(
+      lineKey,
+      (j) => j.labels.filter((l) => l.toLowerCase() !== "self-hosted"),
+      (j) => ({ name: poolOf(j), source: j.source || "" }),
     ),
     repos = split((j) => j.repo);
   const uptime = (a, b) =>
@@ -328,10 +333,11 @@ function finding(
     seen = sum(able.map((r) => r.observed - r.down)),
     load = seen ? Math.round((100 * sum(able.map((r) => r.busy))) / seen) : 0,
     share = s.waited ? Math.round((100 * top.waited) / s.waited) : 0,
+    several = new Set(pools.map((x) => x.source)).size > 1,
     named = (x) =>
-      x.label.length
+      (x.label.length
         ? x.label.map((l) => "`" + l + "`").join(" ")
-        : "any self-hosted runner",
+        : "any self-hosted runner") + (several ? " in " + x.source : ""),
     label = named(top);
   // The labels behind most of the time lost by jobs that never ran. They need not be the busiest ones.
   const lost = pools
@@ -342,12 +348,16 @@ function finding(
       if (runners.some((r) => x.samples.some((j) => fit(j, r)))) return "";
       const missing = x.label.filter(
         (l) =>
-          !runners.some((r) =>
-            r.labels.some((y) => y.toLowerCase() === l.toLowerCase()),
+          !runners.some(
+            (r) =>
+              r.source === x.source &&
+              r.labels.some((y) => y.toLowerCase() === l.toLowerCase()),
           ),
       );
       return missing.length
-        ? "No registered runner has " +
+        ? "No registered runner " +
+            (several ? "in " + x.source + " " : "") +
+            "has " +
             listed(missing.map((l) => "`" + l + "`")) +
             ". Add it to a runner that can do the work, or change `runs-on`. "
         : "No registered runner can take jobs asking for " +

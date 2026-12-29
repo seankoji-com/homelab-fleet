@@ -517,8 +517,15 @@ if (part === "rack") {
     await all.focus();
     await p.keyboard.press("Enter");
     assert.equal(await p.locator("#queue .row").count(), 24);
+    // Reading goes on with the first job that was hidden. The way back is at the end of the list.
+    assert.equal(
+      await p.key(),
+      await p.locator("#queue .row").nth(first).getAttribute("data-key"),
+    );
+    await p
+      .getByRole("button", { name: "Show the first " + first })
+      .press("Enter");
     assert.equal(await p.key(), "more-queue");
-    await p.keyboard.press("Enter");
     assert.equal(await p.locator("#queue .row").count(), first);
     await p.locator("#filter").fill("shard 2");
     assert.match(await p.locator("#waiting").innerText(), /6 of 24/);
@@ -1873,10 +1880,8 @@ if (part === "cause") {
   });
   let waited = 0;
   for (const [minute, headline] of [
-    [
-      9,
-      /^4 waiting, oldest 9m \d+s\. Not keeping up\. Nothing started for 9m\./,
-    ],
+    // Four jobs at this pace are still within 45 minutes, and nothing promises that they will be.
+    [9, /^4 waiting, oldest 9m \d+s\. Runners busy\. Nothing started for 9m\./],
     [
       12,
       /^4 waiting, oldest 12m \d+s\. Not keeping up\. Nothing started for 12m/,
@@ -2009,6 +2014,10 @@ if (part === "cause") {
       /app #13 on patch-1/,
     ])
       assert.match(rows, want);
+    assert.match(
+      await words(p, "#summary h1"),
+      /^3 waiting, oldest 4m \d+s\. Runners busy\. Nothing started for 4m\./,
+    );
     await p.shot("a3-two-workflows", false);
     note(width, "WORKFLOWS:", rows);
   });
@@ -2056,7 +2065,10 @@ if (part === "cause") {
     await p.keyboard.press("Space");
     const second = await agrees("on");
     assert.notEqual(second, first, "the code in the other command is void");
-    assert.match(await words(p, ".choice"), /turns on sending workflow/);
+    assert.match(
+      await words(p, ".choice"),
+      /turns on sending workflow and branch names for acme/,
+    );
     assert.equal(held, "names", "focus stays on the box");
     // Several changes in a row, faster than the answers come.
     for (let i = 0; i < 3; i++) await p.keyboard.press("Space");
@@ -2069,6 +2081,26 @@ if (part === "cause") {
     await names.uncheck();
     await agrees("off");
     await p.shot("a4-connect-choice");
+    // The yes was for this account. Typing another one takes it back, and the command for the first one is gone.
+    await names.check();
+    await agrees("on");
+    const owner = p.getByLabel("GitHub account or organisation");
+    await owner.fill("birch");
+    assert.ok(!(await names.isChecked()), "not chosen for birch");
+    assert.ok(!(await code.isVisible()));
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() =>
+      document
+        .querySelector(".paired code")
+        ?.textContent.endsWith("--names off"),
+    );
+    assert.match(await code.innerText(), /--owner birch /);
+    await p.shot("a4-connect-other-account");
+    await owner.fill("acme");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() =>
+      /--owner acme /.test(document.querySelector(".paired code")?.textContent),
+    );
     // If the server cannot be asked, there is no command rather than the wrong one.
     await p.route("**/connect/names", (r) => r.fulfill({ status: 503 }));
     await names.check();
@@ -2102,6 +2134,17 @@ if (part === "cause") {
       /An older collector\. Relay keeps no workflow or branch names from it.*An older collector is connected\. .*Relay drops them on arrival.*sends no workflow or branch names until you turn them on/,
     );
     await p.shot("a5-settings-what-is-sent", false);
+    // What a Relay that did not ask yet had stored is still there, and the page says so in both places.
+    relay.db.run(
+      "UPDATE jobs SET branch = 'launch/secret' WHERE workspace = (SELECT id FROM workspaces WHERE name = 'Older Names')",
+    );
+    await p.reload();
+    assert.match(
+      await words(p, "#collectors"),
+      /Relay drops the workflow and branch names it sends now.*1 job still has names from before\..*Stored before Relay asked\. They stay until you clear them/,
+    );
+    await p.shot("a5-settings-names-from-before", false);
+    relay.db.run("UPDATE jobs SET branch = '' WHERE branch = 'launch/secret'");
   });
 
   // The machine is disconnected, and what it sent before is still there until somebody clears it.
@@ -2154,6 +2197,115 @@ if (part === "cause") {
     assert.match(lanes.join(" | "), /bothaccounts .*birch-labs /);
     note(width, "TWO ACCOUNTS:", lanes.join(" | "));
     await p.shot("a7-two-accounts", false);
+    await p.goto(base + "/#trends");
+    await p.locator("#days .find").waitFor();
+    await unfold(p);
+    const rows = (
+      await p.locator("#days table", { hasText: "Labels" }).first().innerText()
+    ).replace(/\s+/g, " ");
+    assert.match(rows, /bothaccounts/);
+    assert.match(rows, /birch-labs/);
+    note(width, "TRENDS, TWO ACCOUNTS:", rows);
+    await p
+      .locator("#days table", { hasText: "Labels" })
+      .first()
+      .scrollIntoViewIfNeeded();
+    await p.shot("b0-trends-two-accounts", false);
+  });
+
+  // Twenty-four jobs wait. "Show all" goes on with the first one that was hidden, and does not skip to the last.
+  const many = await home("Long List"),
+    crowd = Array.from({ length: 25 }, (_, i) => many.job("Shard " + i));
+  on(crowd[0], "tower");
+  await many.send(5, held, crowd);
+  await many.see(async (p, width) => {
+    const all = p.getByRole("button", { name: "Show all 24 waiting jobs" }),
+      shown = await p.locator("#queue .row").count(),
+      seen = () =>
+        p.evaluate(() =>
+          [...document.querySelectorAll("#queue .row")].flatMap((e, i) => {
+            const r = e.getBoundingClientRect();
+            return r.top >= 0 && r.bottom <= innerHeight ? [i + 1] : [];
+          }),
+        );
+    for (const how of ["click", "keys"]) {
+      if (how === "click") await all.click();
+      else {
+        await all.focus();
+        await p.keyboard.press("Enter");
+      }
+      assert.equal(await p.locator("#queue .row").count(), 24);
+      const now = await seen();
+      assert.ok(
+        now.includes(shown + 1) && now[0] <= shown + 1,
+        how + ": jobs " + now.join() + " are on the screen",
+      );
+      assert.equal(
+        await p.evaluate(() =>
+          [...document.querySelectorAll("#queue .row")].indexOf(
+            document.activeElement,
+          ),
+        ),
+        shown,
+        "focus is on the first job that was hidden",
+      );
+      if (how === "click") await p.shot("b1-show-all", false);
+      await p.keyboard.press("Tab");
+      const less = p.getByRole("button", { name: "Show the first " + shown });
+      await less.click();
+      assert.equal(await p.locator("#queue .row").count(), shown);
+      assert.equal(await p.key(), "more-queue");
+    }
+    note(width, "SHOW ALL: goes on at job", shown + 1);
+  });
+
+  // One job hangs. Two kinds of work wait for its runner, with pauses of seven minutes between the pushes.
+  const paused = await home("Paused Pushes"),
+    stuckJob = paused.job("Integration", [...linux, "gpu"]),
+    gpuBox = [named("gpu-box", [...linux, "gpu"], { busy: true })];
+  on(stuckJob, "gpu-box");
+  let push = [],
+    left = [];
+  for (let m = 0; m < 40; m++) {
+    if (m % 16 === 0)
+      push = [paused.job("Build"), paused.job("Train", [...linux, "gpu"])];
+    if (m % 16 === 9) {
+      left = push.map((j) =>
+        Object.assign(j, {
+          status: "completed",
+          result: "cancelled",
+          end: now(),
+        }),
+      );
+      push = [];
+    }
+    await paused.send(1, gpuBox, [stuckJob, ...left, ...push]);
+  }
+  await paused.see(async (p, width) => {
+    assert.match(
+      await words(p, "#summary h1"),
+      /^2 waiting, oldest 8m \d+s\. Not keeping up\./,
+    );
+    assert.match(
+      await words(p, "#actions"),
+      /^gpu-box has been on Integration for (39|40)m 2 jobs, .*Check what gpu-box is running\..* add another runner that can take these jobs\./,
+    );
+    await p.shot("b2-paused-pushes", false);
+    note(
+      width,
+      "PAUSED PUSHES:",
+      await words(p, "#summary"),
+      await words(p, "#lines"),
+      await words(p, "#actions"),
+    );
+    await p.goto(base + "/alerts");
+    assert.equal(await p.locator("a.incident").count(), 1, "one alert");
+    await p.locator("a.incident").first().click();
+    assert.match(
+      await words(p),
+      /Nothing new has started on gpu-box for over 15 minutes/,
+    );
+    await p.shot("b3-paused-pushes-alert");
   });
 
   // Nothing starts for half an hour, while each push cancels the one before it.

@@ -255,10 +255,10 @@ export const connect = (ctx, { code, owner, names, base, collectors }) =>
 <p class="note">Keep the token for the next step. It stays on your machine and is never sent to Relay. If your organisation also has runners registered to single repositories, grant <b>Administration</b> too and add <code>--repos name,name</code> to the pair command.</p></li>
 <li><h2>Pair a machine that stays on</h2><p>It needs Node 22 or later. It can be one of your runners.</p>
 <div class="sends"><p><b>What it sends to Relay:</b> ${SENT}</p><p><b>What it never sends:</b> your GitHub token, code, logs or secrets.</p></div>
-<div class="pairing" data-for="${names ? "on" : "off"}"><input type="checkbox" id="names" name="names" value="1" form="pair" autocomplete="off" ${names ? raw("checked") : ""}><label for="names">Also send workflow and branch names. They tell apart jobs with the same name. A branch can be named after something you have not announced. This is off unless you tick it, and you can change it later.</label><form method="post" action="/connect" class="inline" id="pair">${ctx.csrf}${field("GitHub account or organisation", "owner", 'required pattern="[A-Za-z0-9][A-Za-z0-9\\-]{0,38}" autocomplete="off" spellcheck="false" value="' + esc(owner) + '"')}<button class="${code ? "quiet" : "button"}">${code ? "New code" : "Create pairing code"}</button></form>
+<div class="pairing" data-for="${names ? "on" : "off"}"><input type="checkbox" id="names" name="names" value="1" form="pair" autocomplete="off" ${names ? raw("checked") : ""}><label for="names">Also send workflow and branch names. They tell apart jobs with the same name. A branch can be named after something you have not announced. This is off for each account unless you tick it, and you can change it later.</label><form method="post" action="/connect" class="inline" id="pair">${ctx.csrf}<input type="hidden" name="for" value="${owner}">${field("GitHub account or organisation", "owner", 'required pattern="[A-Za-z0-9][A-Za-z0-9\\-]{0,38}" autocomplete="off" spellcheck="false" value="' + esc(owner) + '"')}<button class="${code ? "quiet" : "button"}">${code ? "New code" : "Create pairing code"}</button></form>
 ${
   code &&
-  h`<div class="paired"><p class="choice" role="status">${choice(names)}</p>${command(pairing({ base, owner, code, names }))}</div><p class="changed gold">You changed what is sent, so the command for the other choice is gone. Press “New code” to get the right one.</p><p class="note">The code works once, for 15 minutes, for this household only. The script asks for your GitHub token and checks it before using the code.</p>`
+  h`<div class="paired"><p class="choice" role="status">${choice(names, owner)}</p>${command(pairing({ base, owner, code, names }))}</div><p class="changed gold">You changed what is sent, so the command for the other choice is gone. Press “New code” to get the right one.</p><p class="note">The code works once, for 15 minutes, for this household only. The script asks for your GitHub token and checks it before using the code.</p>`
 }</div></li>
 <li><h2>Start it, and keep it running</h2>${command("node relay-collector.mjs run")}<p>Once you see data below, press Ctrl+C and set it to start with the machine:</p>${command("node relay-collector.mjs service")}<p class="note">This writes a systemd, launchd or Task Scheduler entry and prints the command that turns it on.</p></li>
 </ol>
@@ -533,35 +533,48 @@ export const models = [
   ["laptop-16", "Laptop, 16 inch"],
   ["desktop", "All-in-one"],
 ];
-export const choice = (names) =>
+export const choice = (names, owner) =>
   names
-    ? "This command turns on sending workflow and branch names."
-    : "This command does not send workflow or branch names.";
-const sends = (names) =>
+    ? "This command turns on sending workflow and branch names for " +
+      owner +
+      "."
+    : "This command does not send workflow or branch names for " + owner + ".";
+// `n` is how many jobs still have names that were stored before Relay asked.
+const sends = (names, n) =>
   names == null
-    ? "An older collector. Relay keeps no workflow or branch names from it, because nobody chose to send them."
+    ? n
+      ? "An older collector. Relay drops the workflow and branch names it sends now, because nobody chose to send them. " +
+        count(n, "job") +
+        (n === 1 ? " still has" : " still have") +
+        " names from before. You can clear them below."
+      : "An older collector. Relay keeps no workflow or branch names from it, because nobody chose to send them."
     : names.length
       ? "Sends " + names.join(" and ") + " names, as you chose"
       : "Does not send workflow or branch names";
 // What leaves the household's machine, how to change it, and what an update would and would not add.
-const choose = (base, collectors) => {
-  const old = collectors.some((c) => c.observed && c.names == null);
+const choose = (base, collectors, stored) => {
+  const older = collectors.filter((c) => c.observed && c.names == null),
+    old = older.length > 0,
+    left = older.some((c) => stored.some((x) => x.source === c.source));
   return h`<details ${old && raw("open")}><summary>What is sent, and how to change it</summary><p>${SENT} Never your GitHub token, code, logs or secrets.</p>
 <p>Workflow and branch names are your choice. They tell apart jobs with the same name. On the collector’s machine, in its folder, run one of these. It counts from the next reading, and turning names off also clears the ones Relay has stored.</p>${command("node relay-collector.mjs names on")}${command("node relay-collector.mjs names off")}
-${old && h`<p><b>An older collector is connected.</b> It keeps working. It may still send workflow and branch names, and Relay drops them on arrival. To choose, download the new one over it and restart it. The new one adds run numbers, and sends no workflow or branch names until you turn them on.</p>${command(`curl -fsS ${base}/collector.mjs -o relay-collector.mjs`)}`}</details>`;
+${old && h`<p><b>An older collector is connected.</b> It keeps working. It may still send workflow and branch names, and Relay drops them on arrival.${left && " The ones stored before that stay until you clear them."} To choose, download the new one over it and restart it. The new one adds run numbers, and sends no workflow or branch names until you turn them on.</p>${command(`curl -fsS ${base}/collector.mjs -o relay-collector.mjs`)}`}</details>`;
 };
 // Names that are still stored, also from a machine that is gone and can no longer be told to stop.
 const kept = (ctx, rows, collectors) =>
   rows.length > 0 &&
   h`<h3 id="names">Stored workflow and branch names</h3><ul class="rows">${rows.map(
     ({ source, n }) => {
-      const on = collectors.find((c) => c.source === source && c.names?.length);
+      const mine = collectors.filter((c) => c.source === source),
+        on = mine.some((c) => c.names?.length);
       return h`<li><span><b>${source}</b><small>On ${count(n, "job")}. ${
         on
           ? "Its collector still sends them, so turn that off first or they come back."
-          : collectors.some((c) => c.source === source)
-            ? "Its collector does not send them any more."
-            : "Its collector is disconnected."
+          : !mine.length
+            ? "Its collector is disconnected."
+            : mine.some((c) => c.names == null)
+              ? "Stored before Relay asked. They stay until you clear them, and no new ones are added."
+              : "Its collector does not send them any more."
       }</small></span><form method="post" action="/names/clear">${ctx.csrf}<input type="hidden" name="source" value="${source}"><button class="quiet" data-confirm="Clear them?">Clear names<span class="sr"> from ${source}</span></button></form></li>`;
     },
   )}</ul><p class="note">This removes the names from every stored job, and from the download. Jobs, times and results stay.</p>`;
@@ -589,9 +602,9 @@ ${
   collectors.length
     ? h`<ul class="rows">${collectors.map((c) => {
         const p = c.problem && JSON.parse(c.problem);
-        return h`<li><span><b>${c.source}</b><small>${c.machine} · ${c.contact ? "heard from " + duration(ctx.now - c.contact) + " ago" : "not started"}</small>${c.observed && h`<small>${sends(c.names)}</small>`}${p && h`<small class="coral">${p.message}</small>`}</span>
+        return h`<li><span><b>${c.source}</b><small>${c.machine} · ${c.contact ? "heard from " + duration(ctx.now - c.contact) + " ago" : "not started"}</small>${c.observed && h`<small>${sends(c.names, stored.find((x) => x.source === c.source)?.n)}</small>`}${p && h`<small class="coral">${p.message}</small>`}</span>
 <form method="post" action="/collectors/${c.id}/revoke">${ctx.csrf}<button class="quiet" data-confirm="Disconnect?">Disconnect<span class="sr"> ${c.source}</span></button></form></li>`;
-      })}</ul><p class="note">Disconnecting stops that machine from sending at once. Its history stays.</p>${choose(base, collectors)}`
+      })}</ul><p class="note">Disconnecting stops that machine from sending at once. Its history stays.</p>${choose(base, collectors, stored)}`
     : h`<p>No machine is connected.</p>`
 }${kept(ctx, stored, collectors)}</section>
 <section id="alerts" class="card"><h2>Where alerts go</h2>

@@ -102,9 +102,13 @@ test("while nothing starts the headline never gets calmer, in either view and at
       const views = [await look(s), own(jobs, solo(), s.now(), limit * MIN)];
       for (const x of views) {
         if (m < 3) continue;
-        assert.equal(
-          x.verdict,
-          m === 3 && !x.behind ? x.verdict : "Not keeping up.",
+        // Four jobs behind one runner outlast the limit at this pace, sooner if it is short. Before that it is no alarm,
+        // and no promise either.
+        const by = limit === 45 ? 11 : 4;
+        assert.ok(
+          x.verdict === "Not keeping up." ||
+            (m <= by && x.verdict === "Runners busy."),
+          limit + ", minute " + m + ": " + x.verdict,
         );
         if (m > 3)
           assert.match(

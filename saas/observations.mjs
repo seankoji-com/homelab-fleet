@@ -1,6 +1,14 @@
 // Turns collector uploads into durable workspace history, and history into the live snapshot.
 import { randomUUID } from "node:crypto";
-import { fit, lineKey, poolOf, runnerKey } from "../lib/diagnosis.js";
+import {
+  fit,
+  hostOf,
+  lineKey,
+  online,
+  poolOf,
+  runnerKey,
+  takes,
+} from "../lib/diagnosis.js";
 
 export const FRESH = 180000;
 const GAP = 300000;
@@ -567,8 +575,26 @@ function served(db, ws, r) {
 // Since when somebody has been waiting in each line without a break, and when a job of that line last started. A job that
 // was cancelled while it waited is not a start, and the one that took its place did not make the wait begin again.
 // `asked` says the same about one repository's jobs, and only if they followed each other without any gap.
-function standing(db, ws, queued, unseen, observed) {
+//
+// `held` is for pushes with longer pauses between them. While each runner of a line is on one and the same job, no other
+// could have started there, so every job of that line that gave up meanwhile waited for the same reason. Only the time in
+// which somebody waited is added up.
+function standing(db, ws, queued, unseen, observed, runners, running) {
   if (!queued.length) return {};
+  // A job says something about this line only if each runner that could take the ones waiting now could have taken it
+  // too. One that no runner had the labels for, or that belonged to another repository's runner, waited for its own reason.
+  const sets = new Map(),
+    able = (j) => {
+      const key = [j.source, j.repo, ...j.labels].join("\n");
+      if (!sets.has(key))
+        sets.set(
+          key,
+          new Set(runners.filter((r) => !r.oneoff && takes(j, r, runners))),
+        );
+      return sets.get(key);
+    },
+    ready = readySince(db, ws, runners, observed),
+    on = new Map(running.map((j) => [hostOf(j, runners), j]));
   const labels = new Map(),
     read = (x) => {
       if (!labels.has(x.labels)) labels.set(x.labels, JSON.parse(x.labels));
@@ -611,11 +637,39 @@ function standing(db, ws, queued, unseen, observed) {
       group(list, own),
     );
   for (const [key, jobs] of group(queued, lineKey)) {
-    const gone = byLine[0].get(key),
-      start = last(byLine[1].get(key)),
-      since = chain(gone, jobs[0].created, FOLLOWS);
+    const own = jobs.map(able),
+      both = new Set(own.flatMap((set) => [...set])),
+      up = [...both].filter(online),
+      gone = byLine[0]
+        .get(key)
+        ?.filter((x) =>
+          own.some((set) => [...set].every((r) => able(x).has(r))),
+        ),
+      start = last(
+        byLine[1]
+          .get(key)
+          ?.filter((x) => !both.size || [...able(x)].some((r) => both.has(r))),
+      ),
+      // Before any of these runners was there to take it, a job waited for a machine and not for its turn.
+      from = Math.min(
+        ...up.map((r) =>
+          Math.min(ready.get(r) ?? 0, on.get(r)?.start ?? Infinity),
+        ),
+      ),
+      since = Math.min(
+        jobs[0].created,
+        Math.max(chain(gone, jobs[0].created, FOLLOWS), up.length ? from : 0),
+      ),
+      held = holdup(
+        up.map((r) => on.get(r)),
+        gone?.filter((x) => x.gave) || [],
+        jobs[0].created,
+        observed,
+        start,
+      );
     out[key] = {
       since,
+      ...(held && { held }),
       ...(start && { start }),
       // It rests on a job that may have started without anybody seeing it.
       ...(since <
@@ -639,6 +693,56 @@ function standing(db, ws, queued, unseen, observed) {
       last(byRepo[1].get(key)),
     );
     for (const j of jobs) if (since < j.created) j.asked = since;
+  }
+  return out;
+}
+
+// Since when these runners have been on the jobs they are on now, how long somebody waited for them in that time, and how
+// many gave up. Nothing if one of them is free, or busy with something that Relay does not see.
+function holdup(on, gone, joined, observed, start) {
+  if (!on.length || !on.every(Boolean)) return;
+  // The line itself may have moved since, on a runner that was made for one job.
+  const began = Math.max(start, ...on.map((j) => j.start)),
+    spells = gone.filter((x) => x.left > began);
+  if (!spells.length) return;
+  let since = observed,
+    waited = 0,
+    to = -Infinity;
+  for (const [a, b] of [
+    ...spells.map((x) => [Math.max(x.created, began), x.left]),
+    [Math.max(joined, began), observed],
+  ].sort((a, b) => a[0] - b[0])) {
+    since = Math.min(since, a);
+    waited += Math.max(0, b - Math.max(a, to));
+    to = Math.max(to, b);
+  }
+  return {
+    since,
+    waited,
+    gave: spells.length,
+    // Jobs of one push give up together.
+    times: new Set(spells.map((x) => Math.round(x.left / 60000))).size,
+  };
+}
+// Since when each runner has been there for the work it can do now, if that began within the last day: it was registered,
+// came back from an outage that lasted, or got other labels.
+function readySince(db, ws, runners, observed) {
+  const out = new Map(),
+    by = new Map(runners.map((r) => [runnerKey(r), r])),
+    note = (r, at) => r && out.set(r, Math.max(out.get(r) || 0, at));
+  for (const s of db.all(
+    `SELECT source, repo, name, max("to") AS at FROM spans WHERE workspace = ? AND state = 'offline' AND "to" > ? AND "to" - "from" > 120000 GROUP BY source, repo, name`,
+    ws,
+    observed - DAY,
+  ))
+    note(by.get(runnerKey(s)), s.at);
+  for (const c of db.all(
+    "SELECT at, subject FROM changes WHERE workspace = ? AND at > ? AND kind IN ('labels', 'joined')",
+    ws,
+    observed - DAY,
+  )) {
+    const s = JSON.parse(c.subject);
+    note(by.get(runnerKey({ ...s, name: s.runner })), c.at);
   }
   return out;
 }
@@ -674,16 +778,23 @@ export function snapshot(db, ws, now) {
       .sort((a, b) => a.created - b.created),
     running = seen.filter((j) => j.status === "in_progress" && j.start);
   for (const j of running) {
-    const past = db
-      .all(
-        `SELECT "end" - start AS ms FROM jobs WHERE workspace = ? AND repo = ? AND name = ? AND start IS NOT NULL AND "end" > ?`,
+    const past = db.all(
+        `SELECT "end" - start AS ms, result FROM jobs WHERE workspace = ? AND repo = ? AND name = ? AND start IS NOT NULL AND "end" > ?`,
         ws,
         j.repo,
         j.name,
         now - 30 * DAY,
-      )
-      .map((x) => x.ms);
-    j.p95 = past.length >= 20 ? percentile(past, 0.95) : null;
+      ),
+      well = past.filter((x) => x.result === "success").map((x) => x.ms);
+    j.p95 =
+      past.length >= 20
+        ? percentile(
+            past.map((x) => x.ms),
+            0.95,
+          )
+        : null;
+    // Too few runs for a usual time. The longest that went well still says what this job can take.
+    if (!j.p95 && well.length >= 3) j.longest = Math.max(...well);
   }
   const rows = db
     .all("SELECT * FROM runners WHERE workspace = ?", ws)
@@ -764,6 +875,8 @@ export function snapshot(db, ws, now) {
       (j) => j.status === "queued" && !j.runner && !seen.includes(j),
     ),
     observed,
+    runners,
+    running,
   );
   // What started, or gave up, since somebody began to wait: enough to say whether each line moves.
   const begun = queued.length
@@ -775,7 +888,12 @@ export function snapshot(db, ws, now) {
           observed - 14 * DAY,
           observed,
           Math.max(
-            Math.min(...Object.values(waits).map((w) => w.since)) - 2 * 600000,
+            Math.min(
+              ...Object.values(waits).map((w) =>
+                Math.min(w.since, w.held?.since ?? Infinity),
+              ),
+            ) -
+              2 * 600000,
             observed - DAY,
           ),
           BEGUN,

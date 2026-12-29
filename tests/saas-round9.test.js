@@ -234,13 +234,13 @@ test("a line that starts jobs between cancelled pushes is healthy, and so is one
   assert.equal(t.said().length, 1);
 });
 
-test("the private view does not call cancelled pushes progress either", () => {
+test("the private view does not call cancelled pushes progress either, and says what holds the runner", () => {
   const t0 = Date.UTC(2026, 11, 30),
+    long = (m) => (m < 60 ? m + "m" : "1h " + (m - 60) + "m"),
     hung = start(job("app", "Hung", linux, t0), "solo", t0),
     jobs = [hung],
     samples = [];
-  let wait = [],
-    was = 0;
+  let wait = [];
   for (let m = 0; m <= 90; m++) {
     const now = t0 + m * MIN;
     if (m % 6 === 0) {
@@ -264,12 +264,16 @@ test("the private view does not call cancelled pushes progress either", () => {
       45 * MIN,
     );
     const [l] = x.lines.values();
-    if (m > 3) assert.equal(x.verdict, "Not keeping up.", "minute " + m);
-    if (m > 3 && m < 60) assert.equal(x.pace, `Nothing started for ${m}m.`);
-    // It is not told who waited before, so it does not say what became of them.
+    // It is not told who waited before or what for, so it passes no judgement and says what became of nobody. That the
+    // runner has been on one job all along is certain, and is what somebody has to look at.
+    if (m > 45) {
+      assert.equal(x.verdict, "Runners busy.", "minute " + m);
+      assert.ok(
+        x.pace.endsWith("solo has been on Hung for " + long(m) + "."),
+        x.pace,
+      );
+    }
     assert.equal(l.note, "");
-    assert.ok(l.stood >= was || l.stood >= 58 * MIN);
-    was = l.stood;
   }
 });
 

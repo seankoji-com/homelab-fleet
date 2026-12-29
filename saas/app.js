@@ -72,6 +72,7 @@ if (paired) {
           redirect: "error",
           body: new URLSearchParams({
             csrf: pairing.querySelector('[name="csrf"]').value,
+            for: pairing.querySelector('[name="for"]').value,
             ...(asked === "on" && { names: "1" }),
           }),
         });
@@ -90,6 +91,12 @@ if (paired) {
     pairing.classList.remove("asking");
   };
   names.onchange = agree;
+  // A yes is for one account. The page then hides the old command, and the server does the same without scripts.
+  const { owner, for: issued } = pairing.querySelector("form").elements;
+  owner.oninput = () => {
+    if (owner.value.trim().toLowerCase() !== issued.value.toLowerCase())
+      names.checked = false;
+  };
   // Going back to the page can bring back an older box.
   addEventListener("pageshow", () => {
     if (word() !== pairing.dataset.for) agree();
