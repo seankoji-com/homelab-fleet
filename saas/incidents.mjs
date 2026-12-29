@@ -120,8 +120,9 @@ const platform = (r) =>
     .filter((l) => platforms.includes(l))
     .sort()
     .join();
-// Two lines can be long at once, so a title says which one it means, by the labels that set it apart.
-const lineName = (j, several) => {
+// Two lines can be long at once, so a title says which one it means, by the labels that set it apart. If another
+// account has a line with the same labels, only the account does.
+const lineName = (j, several, twin) => {
   const own = j.labels.filter((l) => l.toLowerCase() !== "self-hosted"),
     special = own.filter((l) => !platforms.includes(l.toLowerCase())),
     named = special.length ? special : several ? own : [];
@@ -130,7 +131,8 @@ const lineName = (j, several) => {
         listed(
           named.map((l) => "`" + l + "`"),
           4,
-        )
+        ) +
+        (twin && j.source ? " in " + j.source : "")
     : "";
 };
 // A shared name proves nothing. A shared name, the same platform and an outage seen to start at the same
@@ -282,7 +284,10 @@ export function conditions(db, ws, now, open = []) {
       const old = idleAlert(open, source);
       if (
         a.blocked ||
-        a.jobs.some((j) => at - j.created > beside(most(j))) ||
+        a.jobs.some(
+          (j) =>
+            at - Math.min(j.created, j.asked ?? Infinity) > beside(most(j)),
+        ) ||
         (old && (!old.idle || at - old.idle < LULL))
       )
         into(held, "undispatched:" + source, a);
@@ -366,30 +371,41 @@ export function conditions(db, ws, now, open = []) {
   for (const j of d.queued) {
     const x = diag.causes.get(j.id);
     // Beside an idle runner that takes nothing, the line is part of that problem.
-    if (x.kind === "busy" && !x.deaf.length && at - j.created > most(j))
+    if (
+      x.kind === "busy" &&
+      !x.deaf.length &&
+      (at - j.created > most(j) || diag.lines.get(lineKey(j)).overdue)
+    )
       into(pools, lane(j), [j, x]);
   }
   // Whether a line gets longer. The page and the messages say so in the same words.
   const flow = (j) => {
     const rows = db
         .all(
-          "SELECT labels, created, start FROM jobs WHERE workspace = ? AND source = ? AND created > ?",
+          `SELECT labels, created, start, "end" FROM jobs WHERE workspace = ? AND source = ? AND created > ?`,
           ws,
           j.source || "",
           at - 3 * DAY,
         )
         .filter((x) => poolOf(asJob(x)) === poolOf(j)),
       came = rows.filter((x) => x.created > at - HOUR && x.created <= at),
-      went = rows.filter((x) => x.start > at - HOUR && x.start <= at);
+      went = rows.filter((x) => x.start > at - HOUR && x.start <= at),
+      // Left without starting. That makes the line shorter, but it is not work done.
+      gave = rows.filter(
+        (x) => x.start == null && x.end > at - HOUR && x.end <= at,
+      );
     return {
-      grows: came.length > went.length,
+      grows: came.length > went.length + gave.length,
       stands: !went.length,
       text:
         " In the last hour " +
         came.length +
-        " joined this line and " +
+        " joined this line" +
+        (gave.length ? ", " : " and ") +
         went.length +
-        " started.",
+        " started" +
+        (gave.length ? " and " + gave.length + " gave up waiting" : "") +
+        ".",
     };
   };
   // The earliest "it is back, and Relay tells you if nothing starts" that is still the last word on some route.
@@ -419,39 +435,78 @@ export function conditions(db, ws, now, open = []) {
       ...pools.keys(),
       ...open.filter((i) => i.kind === "wait").map((i) => i.key),
     ]).size > 1;
+  // The same labels in two accounts are two lines, and without the account their alerts would look the same.
+  const known = new Set([
+      ...pools.keys(),
+      ...[...diag.lines.keys()].map((k) => "wait:" + k),
+      ...open.filter((i) => i.kind === "wait").map((i) => i.key),
+    ]),
+    shared = (j) =>
+      [...known].some((k) => k !== lane(j) && k.endsWith(":" + poolOf(j)));
   for (const [key, list] of pools) {
     const [j, x] = list[0],
+      twin = shared(j),
       repos = new Set(list.map(([j]) => j.repo)).size,
       size = d.queued.filter((o) => lane(o) === key).length,
       moves = diag.lines.get(lineKey(j)),
       // A reading that left jobs out can't say what joined or started.
+      // Every job here gave up before its time, for example because a newer push cancelled it. None of them waited for
+      // long, and still nothing starts.
+      stalled = moves.overdue,
+      waited = stalled ? moves.stood : at - j.created,
       pace =
-        at - j.created >= HOUR && size > 1 && !d.incomplete ? flow(j) : null;
+        waited >= HOUR && (size > 1 || stalled) && !d.incomplete
+          ? flow(j)
+          : null,
+      stood =
+        (moves.sure
+          ? "Nothing in this line has started for "
+          : "Relay has seen nothing in this line start for ") +
+        briefly(moves.stood) +
+        ". ";
     add(key, {
       kind: "wait",
-      title:
-        count(list.length, "job") +
-        lineName(j, several) +
-        " waiting over " +
-        Math.round(most(j) / MINUTE) +
-        " minutes",
+      title: stalled
+        ? (moves.sure ? "Nothing" : "No job") +
+          lineName(j, several || twin, twin) +
+          (moves.sure
+            ? " has started for over "
+            : " was seen to start for over ") +
+          Math.round(most(j) / MINUTE) +
+          " minutes"
+        : count(list.length, "job") +
+          lineName(j, several || twin, twin) +
+          " waiting over " +
+          Math.round(most(j) / MINUTE) +
+          " minutes",
       why:
-        "Oldest is " +
+        (stalled
+          ? stood +
+            (moves.gave
+              ? count(moves.gave, "earlier job") + " gave up while waiting. "
+              : "") +
+            "Oldest now is "
+          : "Oldest is ") +
         j.name +
         ", " +
         duration(at - j.created) +
         " so far. " +
-        (pace
+        (pace || stalled
           ? ""
           : moves.moved && !moves.still
-            ? "The last start in this line was " +
-              briefly(moves.stood) +
-              " ago. "
-            : (moves.sure
-                ? "Nothing in this line has started for "
-                : "Relay has seen nothing in this line start for ") +
-              briefly(moves.stood) +
-              ". ") +
+            ? moves.ahead
+              ? "The last job its runners took was an older one, " +
+                briefly(moves.stood) +
+                " ago. "
+              : "The last start in this line was " +
+                briefly(moves.stood) +
+                " ago. "
+            : stood) +
+        (moves.passed
+          ? "Its runners took " +
+            count(moves.passed, "newer job") +
+            " with other labels first. "
+          : "") +
         (size > list.length ? size + " jobs are in this line. " : "") +
         (repos > 1 ? "They are in " + repos + " repositories. " : "") +
         x.title +
@@ -459,9 +514,10 @@ export function conditions(db, ws, now, open = []) {
         x.why +
         (pace ? pace.text : ""),
       todo:
-        pace?.stands && !x.made && !x.spare
+        (pace?.stands || stalled) && !x.made && !x.spare
           ? // A line in which nothing starts is stuck behind something, and more hardware would only hide that.
-            "Nothing in this line has started for an hour. Check what " +
+            (stalled ? "" : "Nothing in this line has started for an hour. ") +
+            "Check what " +
             listed(
               x.runners.map((k) =>
                 called(
@@ -486,14 +542,18 @@ export function conditions(db, ws, now, open = []) {
         ...subject(list.map(([j]) => j)),
         pool: poolOf(j),
         left: x.left || [],
+        twin,
+        // Since when nothing has started, if no job was there for all of that time.
+        stalled: stalled ? at - moves.stood : undefined,
       },
       size,
       paced: true,
-      // Nothing was wrong with the runners that are left, so this may be an ordinary busy moment.
-      calm: !x.command && !x.made,
-      peak: at - j.created,
+      // Nothing was wrong with the runners that are left, so this may be an ordinary busy moment. A line that only gets
+      // shorter because its jobs give up is not one.
+      calm: !x.command && !x.made && !stalled,
+      peak: waited,
       stood: moves.stood,
-      label: lineName(j, true),
+      label: lineName(j, true, twin),
     });
   }
 
@@ -564,6 +624,7 @@ export function conditions(db, ws, now, open = []) {
     const x = describe(list, d, off, at);
     add(x.key, x);
   }
+  d.lines = diag.lines;
   return { found, s, d };
 }
 
@@ -1302,6 +1363,22 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
         " still in line for other runners.",
     };
   }
+  if (stuck.length && i.kind === "wait" && i.s.stalled) {
+    // The jobs in it are young. What was wrong is that nothing started, so that is what has to change.
+    const key = i.key.slice("wait:".length),
+      line = d.lines.get(key);
+    // A start is the turn, but it is not over while one of these jobs still waits.
+    if (d.waits?.[key]?.start > i.s.stalled)
+      return {
+        state: "settling",
+        text: "Jobs in this line are starting again.",
+      };
+    return line?.open.length &&
+      !line.overdue &&
+      line.stood <= lined(s, asJob(stuck[0]))
+      ? { state: "rules", text: "Your new limit allows this wait." }
+      : { state: "hold" };
+  }
   if (stuck.length)
     return i.kind === "wait" &&
       stuck.every((j) => d.observed - j.created <= lined(s, asJob(j)))
@@ -1325,7 +1402,9 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
       ),
     ),
     // Two alerts can end in one minute, so several jobs are named by their label, as in the title that opened it.
-    kinds = [...new Set(i.s.wants.map((w) => lineName(w, false)))],
+    kinds = [
+      ...new Set(i.s.wants.map((w) => lineName(w, !!i.s.twin, i.s.twin))),
+    ],
     ran = began.length
       ? named(began) +
         (began.length === 1
@@ -1517,11 +1596,12 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
       state: "recovered",
       title:
         "Jobs" +
-        lineName(i.s.wants[0], true) +
+        lineName(i.s.wants[0], true, i.s.twin) +
         " are starting in good time again",
     };
   // Other jobs start all the time on a busy pool, which says nothing about the ones that waited.
-  if (began.length || (clear && i.kind !== "wait"))
+  // Where each one gave up in turn, any start in that line is the end of it.
+  if (began.length || (clear && (i.kind !== "wait" || i.s.stalled)))
     return { state: "recovered", title: ran };
   if (i.kind === "unmatched") {
     const able = (test) =>
@@ -1670,7 +1750,6 @@ export function evaluate(db, ws, now, base) {
           .map((r) => called(r, d.runners)),
       // What the routes may need to hear, worked out per route in notify.mjs.
       list = [],
-      lessons = [],
       hear = (i, state, more = {}, extra = {}) => {
         const stuck = (i.s.jobs || [])
             .map((id) => queue.get(id))
@@ -1682,7 +1761,9 @@ export function evaluate(db, ws, now, base) {
           i,
           state,
           facts: i.s.facts || [],
-          waited: stuck.length ? d.observed - stuck[0].created : 0,
+          waited: stuck.length
+            ? d.observed - Math.min(stuck[0].created, i.s.stalled ?? Infinity)
+            : 0,
           // A new job on a cause that had gone quiet is news after this long.
           patience: Math.max(
             15 * MINUTE,
@@ -1701,6 +1782,7 @@ export function evaluate(db, ws, now, base) {
             names: outage(cause(i)) || silent ? i.s.names : undefined,
             jobs: stuck.length,
             oldest: stuck[0]?.created,
+            stands: stuck.length ? i.s.stalled : undefined,
             sample: stuck[0] && stuck[0].name + " (" + stuck[0].repo + ")",
             // How many jobs are in it, late or not. What a route was told is compared with this to see if it got worse.
             size: more.size ?? stuck.length,
@@ -2035,7 +2117,6 @@ export function evaluate(db, ws, now, base) {
             title: v.title,
             text: [lasted, v.text, normal].filter(Boolean).join(" "),
           };
-        if (learned.minutes) lessons.push({ i, ...learned });
         hear(
           first,
           "resolved",
@@ -2165,7 +2246,7 @@ export function evaluate(db, ws, now, base) {
       zone: s.quiet.zone,
       holds: s.quiet.on && s.quiet.hold === "all",
     });
-    for (const x of lessons) announce(db, ws, x, now, base, until);
+    announce(db, ws, now, base, until);
   });
 }
 
@@ -2245,51 +2326,107 @@ function habits(db, ws, s, subject, key, now, d, last = now) {
   };
 }
 // A limit is never raised in silence. Normally the message that the alert is over says so. A route that does not get that
-// message, because the alert was muted or came and went in quiet hours, gets this one instead, once.
-function announce(db, ws, { i, minutes, name, often }, now, base, until) {
-  for (const c of db.all("SELECT id FROM channels WHERE workspace = ?", ws)) {
-    const told = db
-      .all(
-        "SELECT d.body FROM covers k JOIN deliveries d ON d.id = k.delivery WHERE k.incident = ? AND d.channel = ? AND k.event = 'resolved' AND (d.next IS NOT NULL OR d.delivered IS NOT NULL)",
-        i.id,
-        c.id,
+// message, because the alert was muted, came and went in quiet hours or could not be delivered, gets this one instead. If
+// that fails every try as well, it is sent again once the route works, or a day later, for two weeks.
+const TELL = 14 * DAY;
+function announce(db, ws, now, base, until) {
+  const lines = settings(db, ws).lines,
+    news = Object.entries(lines).filter(([, x]) => x.tell);
+  // The household changed that limit, or Relay learned another one, so an older message would not be true any more.
+  for (const r of db.all(
+    "SELECT id, body FROM deliveries WHERE workspace = ? AND event = 'learned' AND next IS NOT NULL",
+    ws,
+  ))
+    if (
+      !Object.values(lines).some(
+        (x) =>
+          x.by === "relay" &&
+          JSON.parse(r.body).title.includes(
+            "up to " + x.minutes + " minutes as normal",
+          ),
       )
-      .some((d) =>
-        JSON.parse(d.body).text.includes("up to " + minutes + " minutes"),
+    )
+      db.run(
+        "UPDATE deliveries SET next = NULL, error = 'No longer true' WHERE id = ?",
+        r.id,
       );
-    if (told) continue;
+  if (until)
     db.run(
-      "INSERT INTO deliveries (id, workspace, channel, incident, event, body, created, next, held) VALUES (?,?,?,?,'learned',?,?,?,?)",
-      randomUUID(),
+      "UPDATE deliveries SET next = ?, held = ? WHERE workspace = ? AND event = 'learned' AND next < ? AND tried IS NOT NULL",
+      until,
+      until,
       ws,
-      c.id,
-      "learned:" + i.id,
-      JSON.stringify({
-        event: "learned",
-        title:
-          "Relay now treats waits of up to " +
-          minutes +
-          " minutes as normal for " +
-          name.replaceAll("`", ""),
-        text:
-          often +
-          (i.muted ? "You had muted these alerts. " : "") +
-          "Longer waits are still reported. You can change this in Settings, under Normal waits.",
-        url: base + "/settings#normal",
-        // The last of the alerts it was learned from.
-        incident: {
-          id: i.id,
-          event: "learned",
-          kind: i.kind,
-          opened: new Date(i.opened).toISOString(),
-          title: i.title.replaceAll("`", ""),
-          url: base + "/alerts/" + i.id,
-        },
-      }),
-      now,
-      until ?? now,
       until,
     );
+  for (const [key, x] of news) {
+    const { id, name, often } = x.tell,
+      i = db.get(
+        "SELECT * FROM incidents WHERE workspace = ? AND id = ?",
+        ws,
+        id,
+      );
+    let open = false;
+    // A route added later never had the old limit.
+    if (i && now - x.at < TELL)
+      for (const c of db.all(
+        "SELECT id, delivered FROM channels WHERE workspace = ? AND created <= ?",
+        ws,
+        x.at,
+      )) {
+        const said = db
+            .all(
+              `SELECT body, next, tried, delivered FROM deliveries d WHERE channel = ? AND (incident = ? OR EXISTS (
+                 SELECT 1 FROM covers k WHERE k.delivery = d.id AND k.incident = ? AND k.event = 'resolved'))`,
+              c.id,
+              "learned:" + id,
+              id,
+            )
+            .filter((d) => {
+              const { title, text } = JSON.parse(d.body);
+              return (title + text).includes("up to " + x.minutes + " minutes");
+            }),
+          tried = Math.max(0, ...said.map((d) => d.tried || 0));
+        if (said.some((d) => d.delivered != null)) continue;
+        open = true;
+        if (
+          said.some((d) => d.next != null) ||
+          (tried && !(c.delivered > tried) && now - tried < DAY)
+        )
+          continue;
+        db.run(
+          "INSERT INTO deliveries (id, workspace, channel, incident, event, body, created, next, held) VALUES (?,?,?,?,'learned',?,?,?,?)",
+          randomUUID(),
+          ws,
+          c.id,
+          "learned:" + id,
+          JSON.stringify({
+            event: "learned",
+            title:
+              "Relay now treats waits of up to " +
+              x.minutes +
+              " minutes as normal for " +
+              name.replaceAll("`", ""),
+            text:
+              often +
+              (i.muted ? "You had muted these alerts. " : "") +
+              "Longer waits are still reported. You can change this in Settings, under Normal waits.",
+            url: base + "/settings#normal",
+            // The last of the alerts it was learned from.
+            incident: {
+              id,
+              event: "learned",
+              kind: i.kind,
+              opened: new Date(i.opened).toISOString(),
+              title: i.title.replaceAll("`", ""),
+              url: base + "/alerts/" + id,
+            },
+          }),
+          now,
+          until ?? now,
+          until,
+        );
+      }
+    if (!open) setLine(db, ws, key, { ...x, tell: undefined });
   }
 }
 // Allows for a habit once it is one, and returns what to say about it.
@@ -2297,7 +2434,11 @@ function learn(db, ws, s, i, now, d) {
   if (i.kind !== "wait" || !i.s.pool || !d) return {};
   const h = habits(db, ws, s, i.s, i.key, now, d, i.opened),
     was = Math.round(h.limit / MINUTE),
-    name = lineName(i.s.wants[0], true).slice(" for ".length),
+    name = lineName(
+      i.s.wants[0],
+      true,
+      new Set(d.runners.map((r) => r.source)).size > 1,
+    ).slice(" for ".length),
     often =
       "This line has gone over " +
       was +
@@ -2327,6 +2468,8 @@ function learn(db, ws, s, i, now, d) {
     minutes: h.minutes,
     by: "relay",
     at: now,
+    // Every route has to hear of it. `announce` takes this away once they have.
+    tell: { id: i.id, name, often },
     ...(h.set && { was: h.set.minutes }),
   });
   noteChange(
@@ -2340,9 +2483,6 @@ function learn(db, ws, s, i, now, d) {
       (h.set ? ", was " + h.set.minutes : ""),
   );
   return {
-    minutes: h.minutes,
-    name,
-    often,
     text:
       often +
       "From now on Relay treats up to " +

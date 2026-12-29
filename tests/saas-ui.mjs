@@ -510,17 +510,23 @@ if (part === "rack") {
         )) < 24,
       "a status never wraps",
     );
-    assert.equal(await p.locator("#queue .row").count(), 8);
+    // On a phone the two oldest come first, and the causes follow right after them.
+    const first = width === 390 ? 2 : 8;
+    assert.equal(await p.locator("#queue .row").count(), first);
     const all = p.getByRole("button", { name: "Show all 24 waiting jobs" });
     await all.focus();
     await p.keyboard.press("Enter");
     assert.equal(await p.locator("#queue .row").count(), 24);
     assert.equal(await p.key(), "more-queue");
     await p.keyboard.press("Enter");
-    assert.equal(await p.locator("#queue .row").count(), 8);
+    assert.equal(await p.locator("#queue .row").count(), first);
     await p.locator("#filter").fill("shard 2");
-    assert.equal(await p.locator("#queue .row").count(), 6);
     assert.match(await p.locator("#waiting").innerText(), /6 of 24/);
+    if (width === 390)
+      await p
+        .getByRole("button", { name: "Show all 6 waiting jobs" })
+        .press("Enter");
+    assert.equal(await p.locator("#queue .row").count(), 6);
     await p.locator("#filter").fill("");
     if (width === 390) {
       await p.getByRole("button", { name: "Runners 10" }).click();
@@ -1578,7 +1584,7 @@ if (part === "cause") {
       Object.assign(j, { status: "completed", result: "success", end: now() }),
     off2 = { status: "offline" };
   // Each state is a household of its own, seen at both widths.
-  async function home(name) {
+  async function home(name, names = ["workflow", "branch"]) {
     const user = await plain(base).join(name),
       source = name.toLowerCase().replace(/\W/g, "");
     await user.post("/recovery", { tail: user.recovery.slice(-4) });
@@ -1600,13 +1606,27 @@ if (part === "cause") {
           const r = await api(
             base,
             "observe",
-            reading(runners, jobs, coverage),
+            { ...reading(runners, jobs, coverage), ...(names && { names }) },
             token,
           );
           assert.equal(r.status, 200, JSON.stringify(r));
           await relay.tick();
         }
       },
+      // Another GitHub account in the same household, with a collector of its own.
+      async add(source) {
+        const { token } = await api(base, "pair", {
+          code: await user.code(source),
+          source,
+          machine: "shed",
+        });
+        return async (runners, jobs) => {
+          const r = await api(base, "observe", reading(runners, jobs), token);
+          assert.equal(r.status, 200, JSON.stringify(r));
+          await relay.tick();
+        };
+      },
+      leave: () => api(base, "disconnect", {}, token),
       async see(look) {
         for (const width of widths) {
           const p = await visit(width);
@@ -1667,6 +1687,8 @@ if (part === "cause") {
   on(legs[0], "tower");
   await twin.send(12, [named("tower", linux, { busy: true })], legs, 2);
   await twin.see(async (p, width) => {
+    if (width === 390)
+      await p.getByRole("button", { name: "Show all 5 waiting jobs" }).click();
     const rows = (await p.locator("#queue .row").allInnerTexts()).map((x) =>
       x.replace(/\s+/g, " "),
     );
@@ -1689,7 +1711,7 @@ if (part === "cause") {
     );
     await p.shot("92-same-names");
   });
-  const older = await home("Older House"),
+  const older = await home("Older House", null),
     plainLegs = [1, 2].map((n) =>
       older.job("test (20)", linux, { run: 9000000100 + n }),
     );
@@ -1914,12 +1936,45 @@ if (part === "cause") {
     );
     assert.match(
       await words(p, "#summary h1"),
-      /^5 waiting, oldest 12m \d+s\. 1 can’t start, 3 are falling behind\./,
+      /^5 waiting, oldest 12m \d+s\. 1 can’t start, 2 are falling behind\./,
     );
     if (width === 390) {
       const box = await p.locator(".lane").last().boundingBox();
       assert.ok(box.y + box.height < 480, "every line is on the first screen");
+      // So are the two oldest jobs, whole, and the start of the first cause.
+      const row = await p.locator("#queue .row").nth(1).boundingBox(),
+        card = await p.locator("#actions .act").first().boundingBox();
+      assert.ok(row.y + row.height < 720, "two whole jobs at " + row.y);
+      assert.ok(card.y > row.y && card.y < 780, "a cause at " + card.y);
+      note(
+        "FIRST SCREEN: second job ends at",
+        row.y + row.height,
+        "cause at",
+        card.y,
+      );
+    } else
+      assert.ok(
+        (await p.locator("#actions .act").first().boundingBox()).y <
+          (await p.locator("#queue .row").first().boundingBox()).y,
+        "on a wide screen the causes stay on top",
+      );
+    // A narrow window puts them after the jobs, in the page as well as on the screen, and focus goes with them.
+    const go = p.locator("#actions .go").first(),
+      inQueue = () =>
+        p.evaluate(() => !!document.querySelector("section > #next"));
+    await go.focus();
+    const spot = await p.key();
+    for (const w of [width === 390 ? 1440 : 390, width]) {
+      await p.setViewportSize({ width: w, height: 844 });
+      await p.waitForFunction(
+        (phone) => !!document.querySelector("section > #next") === phone,
+        w === 390,
+      );
+      assert.equal(await p.key(), spot);
     }
+    assert.equal(await inQueue(), width === 390);
+    await p.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await p.evaluate(() => scrollTo(0, 0));
     await p.shot("a2-four-lines", false);
     note(width, "FOUR LINES:", await words(p, "#lines"));
     // Enter on a line opens its oldest job, and the detail says the same.
@@ -1958,29 +2013,186 @@ if (part === "cause") {
     note(width, "WORKFLOWS:", rows);
   });
 
-  // What leaves the machine is shown, and chosen, where a household connects it and where it looks later.
-  await flows.see(async (p) => {
+  // What leaves the machine is shown, and chosen, where a household connects it and where it looks later. Names are off
+  // until somebody ticks the box, and no command on the page ever disagrees with it.
+  const plainHome = await home("Older Names", null);
+  await plainHome.send(2, held, [
+    plainHome.job("build", linux, { number: 3, workflow: "CI", branch: "x" }),
+  ]);
+  await plainHome.see(async (p) => {
     await p.goto(base + "/connect");
     assert.match(
       await words(p),
       /What it sends to Relay: Repository, job, .*What it never sends: your GitHub token.*Also send workflow and branch names/,
     );
-    const names = p.getByRole("checkbox", { name: /workflow and branch/ });
-    assert.ok(await names.isChecked());
-    await names.focus();
-    await p.keyboard.press("Space");
+    const names = p.getByRole("checkbox", { name: /workflow and branch/ }),
+      code = p.locator(".paired code"),
+      copied = async () => {
+        await p.locator(".paired").getByRole("button").click();
+        return p.evaluate(() => navigator.clipboard.readText());
+      },
+      agrees = async (word) => {
+        await p.waitForFunction(
+          (word) =>
+            !document.querySelector(".asking") &&
+            document
+              .querySelector(".paired code")
+              .textContent.endsWith("--names " + word),
+          word,
+        );
+        held = await p.key();
+        assert.ok(await code.isVisible());
+        assert.match(await copied(), new RegExp("--names " + word + "$"));
+        await names.focus();
+        return /--code (\S+)/.exec(await code.innerText())[1];
+      };
+    let held;
+    assert.ok(!(await names.isChecked()), "off until somebody chooses");
     await p.getByLabel("GitHub account or organisation").fill("acme");
     await p.keyboard.press("Enter");
     await p.getByText("The code works once").waitFor();
-    assert.match(await words(p, ".steps"), /--code \S+ --names off/);
-    assert.ok(!(await names.isChecked()), "the choice is kept");
+    const first = await agrees("off");
+    await names.focus();
+    await p.keyboard.press("Space");
+    const second = await agrees("on");
+    assert.notEqual(second, first, "the code in the other command is void");
+    assert.match(await words(p, ".choice"), /turns on sending workflow/);
+    assert.equal(held, "names", "focus stays on the box");
+    // Several changes in a row, faster than the answers come.
+    for (let i = 0; i < 3; i++) await p.keyboard.press("Space");
+    await agrees("off");
+    await p.keyboard.press("Space");
+    await agrees("on");
+    await p.reload();
+    assert.ok(await names.isChecked(), "the choice is kept");
+    await agrees("on");
+    await names.uncheck();
+    await agrees("off");
     await p.shot("a4-connect-choice");
+    // If the server cannot be asked, there is no command rather than the wrong one.
+    await p.route("**/connect/names", (r) => r.fulfill({ status: 503 }));
+    await names.check();
+    await p.getByText("You changed what is sent").waitFor();
+    assert.ok(!(await code.isVisible()));
+    assert.equal(await code.textContent(), "");
+    await p.shot("a4-connect-no-command", false);
+    await p.unroute("**/connect/names");
+    // Without scripts the page does the same by itself.
+    const bare = await b.newContext({
+        javaScriptEnabled: false,
+        viewport: p.viewportSize(),
+        storageState: await p.context().storageState(),
+      }),
+      q = await bare.newPage();
+    await plainHome.user.post("/connect", { owner: "acme" });
+    await q.goto(base + "/connect");
+    await q.getByLabel("GitHub account or organisation").fill("acme");
+    await q.keyboard.press("Enter");
+    await q.getByText("The code works once").waitFor();
+    assert.ok(await q.locator(".paired code").isVisible());
+    await q.getByRole("checkbox", { name: /workflow and branch/ }).check();
+    assert.ok(!(await q.locator(".paired code").isVisible()));
+    assert.ok(await q.getByText("You changed what is sent").isVisible());
+    await q.getByRole("button", { name: "New code" }).click();
+    assert.match(await q.locator(".paired code").innerText(), /--names on$/);
+    await bare.close();
     await p.goto(base + "/settings");
     assert.match(
       await words(p, "#collectors"),
-      /Sends workflow and branch names\. A newer collector lets you choose.*An older collector is connected\. .*sends no workflow or branch names until you turn them on/,
+      /An older collector\. Relay keeps no workflow or branch names from it.*An older collector is connected\. .*Relay drops them on arrival.*sends no workflow or branch names until you turn them on/,
     );
     await p.shot("a5-settings-what-is-sent", false);
+  });
+
+  // The machine is disconnected, and what it sent before is still there until somebody clears it.
+  await flows.see(async (p, width) => {
+    if (width === 390) await flows.leave();
+    await p.goto(base + "/settings");
+    const part = p.locator("#collectors"),
+      clear = part.locator('form[action="/names/clear"] button');
+    assert.match(
+      await words(p, "#collectors"),
+      width === 390
+        ? /No machine is connected\. Stored workflow and branch names twoworkflows On 4 jobs\. Its collector is disconnected\./
+        : /twoworkflows On 4 jobs\. Its collector still sends them, so turn that off first/,
+    );
+    await p.shot("a6-stored-names", false);
+    if (width !== 390) return;
+    await clear.focus();
+    await p.keyboard.press("Enter");
+    assert.match(await clear.innerText(), /Clear them\?/);
+    await p.keyboard.press("Enter");
+    await p
+      .getByText("Cleared the workflow and branch names of 4 jobs")
+      .waitFor();
+    assert.equal(await clear.count(), 0);
+    assert.doesNotMatch(
+      (await flows.user.get("/export")).text,
+      /patch-1|"Release"/,
+    );
+  });
+
+  // Two accounts wait for the same labels, on machines of their own.
+  const both = await home("Both Accounts"),
+    birch = await both.add("birch-labs"),
+    builds = [1, 2].map((n) => both.job("Build " + n)),
+    web = [
+      { ...both.job("Build"), repo: "birch-labs/web" },
+      { ...both.job("Test"), repo: "birch-labs/web" },
+    ];
+  on(builds[0], "tower");
+  on(web[0], "shed");
+  for (let m = 0; m < 6; m++) {
+    await both.send(1, held, builds);
+    await birch([named("shed", linux, { busy: true })], web);
+  }
+  await both.see(async (p, width) => {
+    const lanes = (await p.locator(".lane").allInnerTexts()).map((x) =>
+      x.replace(/\s+/g, " "),
+    );
+    assert.equal(lanes.length, 2);
+    assert.match(lanes.join(" | "), /bothaccounts .*birch-labs /);
+    note(width, "TWO ACCOUNTS:", lanes.join(" | "));
+    await p.shot("a7-two-accounts", false);
+  });
+
+  // Nothing starts for half an hour, while each push cancels the one before it.
+  const pushes = await home("Pushing House"),
+    hung = pushes.job("Integration");
+  on(hung, "tower");
+  let gone = [],
+    wait = [];
+  for (let m = 0; m < 33; m++) {
+    if (m % 8 === 0) {
+      gone = wait.map((j) =>
+        Object.assign(j, {
+          status: "completed",
+          result: "cancelled",
+          end: now(),
+        }),
+      );
+      wait = ["Build", "Test"].map((n) => pushes.job(n));
+    }
+    await pushes.send(1, held, [hung, ...gone, ...wait]);
+  }
+  await pushes.see(async (p, width) => {
+    assert.match(
+      await words(p, "#summary h1"),
+      /^2 waiting, oldest 1m \d+s\. Not keeping up\. Nothing started for 3[23]m\./,
+    );
+    assert.match(
+      await words(p, "#actions"),
+      /8 earlier jobs in this line gave up before starting\..*Check what tower is running\./,
+    );
+    await p.shot("a8-cancelled-pushes", false);
+    await p.goto(base + "/alerts");
+    await p.locator("a.incident").first().click();
+    const text = await words(p);
+    assert.match(text, /Nothing has started for over 15 minutes/);
+    assert.match(text, /8 earlier jobs gave up while waiting/);
+    assert.match(text, /gets worse: nothing has started for an hour, or/);
+    note(width, "CANCELLED PUSHES:", text.slice(0, 700));
+    await p.shot("a9-cancelled-pushes-alert");
   });
 }
 

@@ -701,7 +701,12 @@ test("the collector names each run, an older one still works, and what is known 
   ]);
   const s = await scene("Twins", "acme"),
     busy = [runner("tower", linux, "online", true)];
-  await s.play(1, "acme", busy, sent);
+  // Names are only kept from a collector that was told to send them.
+  const send = async (jobs, more = {}) => {
+    s.skip(MIN);
+    return s.send.acme(busy, jobs, more);
+  };
+  await send(sent, { names: ["workflow", "branch"] });
   const seen = async () =>
     (await s.user.json("/fleet")).queued
       .map((j) => [j.number, j.workflow, j.branch])
@@ -715,7 +720,11 @@ test("the collector names each run, an older one still works, and what is known 
     [482, "CI", "fix/login"],
   ]);
   assert.equal(
-    (await s.send.acme(busy, [{ ...sent[0], branch: "x".repeat(300) }])).status,
+    (
+      await send([{ ...sent[0], branch: "x".repeat(300) }], {
+        names: ["branch"],
+      })
+    ).status,
     400,
   );
   const out = await s.user.json("/export");

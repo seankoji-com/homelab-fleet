@@ -148,7 +148,11 @@ function growth(x, firm, now) {
     limit = x.patience,
     wait = Math.max(
       0,
-      ...told.map((r) => (r.part.oldest ? r.part.at - r.part.oldest : 0)),
+      ...told.map((r) =>
+        r.part.oldest
+          ? r.part.at - Math.min(r.part.oldest, r.part.stands ?? Infinity)
+          : 0,
+      ),
     ),
     size = Math.max(0, ...told.map((r) => r.part.size ?? r.part.jobs ?? 0)),
     worse =
@@ -165,7 +169,13 @@ function growth(x, firm, now) {
       ? last.tried + GAPS[Math.min(before.length, GAPS.length - 1)]
       : now,
     next:
-      (mark ? "the oldest job has waited " + span(mark) + ", or " : "") +
+      (mark
+        ? (x.about.stands
+            ? "nothing has started for "
+            : "the oldest job has waited ") +
+          span(mark) +
+          ", or "
+        : "") +
       swollen(Math.max(size, 1)) +
       " jobs are waiting",
     // More jobs than it last said, or the same ones for longer.

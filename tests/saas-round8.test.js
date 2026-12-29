@@ -225,7 +225,8 @@ test("a start counts for a line only if it was ahead of it, and partial readings
   // The same if they had been ahead of it: then the line does move.
   ran.created = runs.created = at(20);
   x = own([ran, runs, ...waits], big, now, 45 * MIN);
-  assert.equal([...x.lines.values()][0].text, "Moving, last start 3m ago");
+  assert.equal([...x.lines.values()][0].text, "Older jobs go first, 3m ago");
+  assert.equal(x.verdict, "Runners busy, not falling behind.");
   // One runner whose job started before all of this cannot have started another, whatever else was not read.
   const d = {
     ...snapshot(
@@ -639,11 +640,12 @@ test("workflow and branch names leave a machine only by choice, and turning them
   await send(null);
   assert.match(
     await page(),
-    /Sends workflow and branch names\. A newer collector lets you choose/,
+    /Relay keeps no workflow or branch names from it, because nobody chose to send them/,
   );
+  assert.deepEqual(await kept(), [12, "", ""]);
   assert.match(
     await page(),
-    /An older collector is connected\. It keeps working/,
+    /An older collector is connected\. It keeps working.*Relay drops them on arrival/,
   );
   await send(["workflow", "branch"]);
   assert.match(await page(), /Sends workflow and branch names, as you chose/);

@@ -74,7 +74,18 @@ input[type="time"] { color-scheme: dark; }
 /* The clock button inside is a stop of its own, and the browser gives it no ring that shows. */
 input[type="time"]:focus-within { outline: 2px solid #ffd79f; outline-offset: 2px; border-radius: 6px; }
 .sends { border-left: 3px solid var(--teal); padding: 2px 0 2px 14px; margin: 14px 0; }
-.inline > .check { flex-basis: 100%; align-items: start; max-width: 72ch; }
+/* The box comes first, so that a command for the other choice is hidden even without a script. */
+.pairing { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 9px; }
+.pairing > * { grid-column: 1 / -1; min-width: 0; }
+.pairing > input { grid-column: 1; margin-top: 8px; }
+.pairing > label { grid-column: 2; padding: 8px 0; max-width: 72ch; }
+.pairing > .changed, .pairing[data-for="off"] > #names:checked ~ .paired, .pairing[data-for="on"] > #names:not(:checked) ~ .paired { display: none; }
+.pairing[data-for="off"] > #names:checked ~ .changed, .pairing[data-for="on"] > #names:not(:checked) ~ .changed { display: block; }
+.pairing[data-for="none"] > .paired { display: none; }
+.pairing[data-for="none"] > .changed { display: block; }
+/* While the new command is on its way, nothing moves and there is nothing to copy. */
+.pairing.asking[data-for] > #names ~ .paired { display: block; visibility: hidden; }
+.pairing.asking[data-for] > #names ~ .changed { display: none; }
 .check > input { flex: none; margin-top: 4px; }
 .inline { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin: 10px 0; }
 .inline .field { margin: 0; flex: 1 1 210px; }

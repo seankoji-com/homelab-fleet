@@ -117,8 +117,10 @@ export function part(event, i, more, now) {
         count(more.size, "job") +
         " waiting" +
         (more.line || "") +
-        ", oldest " +
-        duration(more.at - more.oldest) +
+        // Where jobs keep giving up, the oldest one is never old.
+        (more.stands
+          ? ", none started for " + duration(more.at - more.stands)
+          : ", oldest " + duration(more.at - more.oldest)) +
         (i.kind === "wait" ? "" : ". " + i.title),
       reminder: () =>
         (more.again

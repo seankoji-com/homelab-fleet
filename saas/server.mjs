@@ -7,7 +7,15 @@ import { fileURLToPath } from "node:url";
 import { open } from "./db.mjs";
 import { auth, limiter, tidy } from "./auth.mjs";
 import { addMonth, billing, plan } from "./billing.mjs";
-import { FRESH, Refused, parse, record, snapshot } from "./observations.mjs";
+import {
+  FRESH,
+  Refused,
+  clearNames,
+  keptNames,
+  parse,
+  record,
+  snapshot,
+} from "./observations.mjs";
 import { history, ranges } from "./history.mjs";
 import {
   defaults,
@@ -633,7 +641,7 @@ export function createRelay({
             base: origin,
             collectors: list,
             owner: c?.owner || "",
-            names: c ? c.names : true,
+            names: !!c?.names,
             code:
               c && c.expires > now && !list.some((x) => x.created > c.made)
                 ? c.code
@@ -659,6 +667,49 @@ export function createRelay({
             expires: now + 900000,
           });
         return go("/connect");
+      }
+      // The box changed while a command was on the page. The code in that command stops working, so a copy of it cannot
+      // send what the box now says no to, and the page gets a new one.
+      case "POST /connect/names": {
+        const c = codes.get(me.hash);
+        if (!c || !entitled) return data({ command: null });
+        c.names = form.names === "1";
+        const paired = collectors().find((x) => x.created > c.made);
+        if (paired)
+          return data({
+            command: null,
+            note:
+              paired.machine +
+              " has already used that code. To change what it sends, run this there: node relay-collector.mjs names " +
+              (c.names ? "on" : "off"),
+          });
+        if (c.expires <= now) return data({ command: null });
+        Object.assign(c, {
+          code: accounts.pairCode(ws, now),
+          made: now,
+          expires: now + 900000,
+        });
+        return data({
+          names: c.names,
+          choice: view.choice(c.names),
+          command: view.pairing({ base: origin, ...c }),
+        });
+      }
+      case "POST /names/clear": {
+        const source = String(form.source || ""),
+          n = clearNames(db, ws, source);
+        flash(
+          n
+            ? "Cleared the workflow and branch names of " +
+                n +
+                (n === 1 ? " job" : " jobs") +
+                " from " +
+                source +
+                "."
+            : "There were no names left to clear.",
+          !n,
+        );
+        return go("/settings#collectors");
       }
       case "GET /connect/status":
         return reply(200, "text/html", view.status(ctx, collectors()).s);
@@ -710,18 +761,10 @@ export function createRelay({
             base: origin,
             collectors: collectors().map((c) => ({
               ...c,
-              names:
-                JSON.parse(c.coverage).names ??
-                // An older collector does not say, but what it sent does.
-                (db.get(
-                  "SELECT 1 FROM jobs WHERE workspace = ? AND source = ? AND branch <> '' AND seen > ? LIMIT 1",
-                  ws,
-                  c.source,
-                  now - DAY,
-                )
-                  ? "always"
-                  : "never"),
+              // Null from an older collector, which was never asked.
+              names: JSON.parse(c.coverage).names ?? null,
             })),
+            kept: keptNames(db, ws),
             channels: db.all(
               "SELECT * FROM channels WHERE workspace = ? ORDER BY created",
               ws,

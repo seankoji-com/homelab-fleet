@@ -1,6 +1,6 @@
 // Turns collector uploads into durable workspace history, and history into the live snapshot.
 import { randomUUID } from "node:crypto";
-import { fit, poolOf, runnerKey } from "../lib/diagnosis.js";
+import { fit, lineKey, poolOf, runnerKey } from "../lib/diagnosis.js";
 
 export const FRESH = 180000;
 const GAP = 300000;
@@ -9,7 +9,11 @@ const DAY = 86400000;
 // More starts than this say no more about whether a line moves.
 const BEGUN = 200;
 
-// Names that a household can choose not to send.
+// A job that gives up often has a successor: a new push cancels the one before it. If that one follows within this time,
+// their line has been waiting all along.
+const FOLLOWS = 300000;
+
+// Names that a household has to choose to send. Without that choice they are not kept, whatever a collector sends.
 const OPTIONAL = ["workflow", "branch"];
 
 export class Refused extends Error {
@@ -59,7 +63,12 @@ export function parse(body) {
     : null;
   const sent = int(body.sent, "time");
   if (body.observed == null) return { sent, observed: null, problem };
-  const c = body.coverage || {};
+  const c = body.coverage || {},
+    // Which optional names this collector was told to send. Older ones do not say, and that is not a yes.
+    chosen = Array.isArray(body.names)
+      ? OPTIONAL.filter((n) => body.names.includes(n))
+      : null,
+    named = (n, v, max) => (chosen?.includes(n) ? text(v || "", max, n) : "");
   return {
     sent,
     problem,
@@ -100,16 +109,27 @@ export function parse(body) {
       host: maybe(j.host, "runner number"),
       // Collectors from before these were read do not send them.
       number: maybe(j.number, "run number"),
-      workflow: text(j.workflow || "", 200, "workflow"),
-      branch: text(j.branch || "", 255, "branch"),
+      workflow: named("workflow", j.workflow, 200),
+      branch: named("branch", j.branch, 255),
     })),
     gone: list(body.gone || [], 1000, "gone").map((id) => int(id, "gone")),
-    // Which optional names this collector was told to send. Older ones do not say.
-    names: Array.isArray(body.names)
-      ? OPTIONAL.filter((n) => body.names.includes(n))
-      : null,
+    names: chosen,
   };
 }
+
+// Workflow and branch names that Relay still has, by account. Turning them off clears them, but a machine that was
+// disconnected before that can no longer be asked.
+export const keptNames = (db, ws) =>
+  db.all(
+    `SELECT source, count(*) n FROM jobs WHERE workspace = ? AND (workflow <> '' OR branch <> '') GROUP BY source ORDER BY source`,
+    ws,
+  );
+export const clearNames = (db, ws, source) =>
+  db.run(
+    `UPDATE jobs SET workflow = '', branch = '' WHERE workspace = ? AND source = ? AND (workflow <> '' OR branch <> '')`,
+    ws,
+    source,
+  ).changes;
 
 export function record(db, collector, body, now) {
   const ws = collector.workspace,
@@ -544,6 +564,85 @@ function served(db, ws, r) {
     .map((x) => x.repo);
 }
 
+// Since when somebody has been waiting in each line without a break, and when a job of that line last started. A job that
+// was cancelled while it waited is not a start, and the one that took its place did not make the wait begin again.
+// `asked` says the same about one repository's jobs, and only if they followed each other without any gap.
+function standing(db, ws, queued, unseen, observed) {
+  if (!queued.length) return {};
+  const labels = new Map(),
+    read = (x) => {
+      if (!labels.has(x.labels)) labels.set(x.labels, JSON.parse(x.labels));
+      return { ...x, labels: labels.get(x.labels) };
+    },
+    left = [
+      ...db
+        .all(
+          `SELECT source, repo, labels, created, "end" AS left, 1 AS gave FROM jobs
+             WHERE workspace = ? AND "end" > ? AND "end" <= ? AND start IS NULL AND result IS NOT 'skipped' ORDER BY "end" DESC LIMIT 2000`,
+          ws,
+          observed - DAY,
+          observed,
+        )
+        .map(read),
+      // This reading does not mention them. As far as anybody knows they still wait.
+      ...unseen.map((j) => ({ ...j, left: observed })),
+    ].sort((a, b) => b.left - a.left),
+    starts = db
+      .all(
+        "SELECT source, repo, labels, max(start) AS start FROM jobs WHERE workspace = ? AND created > ? AND start <= ? GROUP BY source, repo, labels",
+        ws,
+        observed - 3 * DAY,
+        observed,
+      )
+      .map(read),
+    own = (x) => lineKey(x) + "\n" + x.repo,
+    group = (list, key) => Map.groupBy(list, key),
+    last = (list) => Math.max(0, ...(list || []).map((x) => x.start)),
+    chain = (list, since, gap) => {
+      for (const x of list || []) {
+        if (x.left < since - gap) break;
+        since = Math.min(since, x.created);
+      }
+      return since;
+    },
+    out = {},
+    byLine = [left, starts].map((list) => group(list, lineKey)),
+    byRepo = [left.filter((x) => x.gave), starts].map((list) =>
+      group(list, own),
+    );
+  for (const [key, jobs] of group(queued, lineKey)) {
+    const gone = byLine[0].get(key),
+      start = last(byLine[1].get(key)),
+      since = chain(gone, jobs[0].created, FOLLOWS);
+    out[key] = {
+      since,
+      ...(start && { start }),
+      // It rests on a job that may have started without anybody seeing it.
+      ...(since <
+        chain(
+          gone?.filter((x) => x.gave),
+          jobs[0].created,
+          FOLLOWS,
+        ) && { guess: true }),
+      gave: (gone || []).filter(
+        (x) => x.gave && x.left > Math.max(since, start),
+      ).length,
+      // Somebody waited for minutes and gave up, and nothing has started since, although there was a pause after it.
+      lapsed: (gone || []).some(
+        (x) => x.gave && x.left > start && x.left - x.created > FRESH,
+      ),
+    };
+  }
+  for (const [key, jobs] of group(queued, own)) {
+    const since = Math.max(
+      chain(byRepo[0].get(key), jobs[0].created, 0),
+      last(byRepo[1].get(key)),
+    );
+    for (const j of jobs) if (since < j.created) j.asked = since;
+  }
+  return out;
+}
+
 // Same shape as the private snapshot, so both modes share one live view.
 export function snapshot(db, ws, now) {
   const collectors = db.all(
@@ -657,7 +756,16 @@ export function snapshot(db, ws, now) {
     if (s.state === "busy") t[0] += s.ms;
     t[1] += s.ms;
   }
-  // What started, or gave up, since the oldest waiting job joined: enough to say whether its line moves.
+  const waits = standing(
+    db,
+    ws,
+    queued,
+    active.filter(
+      (j) => j.status === "queued" && !j.runner && !seen.includes(j),
+    ),
+    observed,
+  );
+  // What started, or gave up, since somebody began to wait: enough to say whether each line moves.
   const begun = queued.length
     ? db
         .all(
@@ -666,7 +774,10 @@ export function snapshot(db, ws, now) {
           ws,
           observed - 14 * DAY,
           observed,
-          Math.max(queued[0].created - 2 * 600000, observed - DAY),
+          Math.max(
+            Math.min(...Object.values(waits).map((w) => w.since)) - 2 * 600000,
+            observed - DAY,
+          ),
           BEGUN,
         )
         .map((j) => ({ ...j, labels: JSON.parse(j.labels) }))
@@ -689,6 +800,7 @@ export function snapshot(db, ws, now) {
     running,
     recent,
     begun,
+    waits,
     cut: begun.length === BEGUN,
     gone: rows.filter((r) => r.gone && !r.ephemeral && r.gone > now - 7 * DAY),
     left: leavers(db, ws, rows, now).filter((r) => live.has(r.source)),
