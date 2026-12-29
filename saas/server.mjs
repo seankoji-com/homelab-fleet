@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { open } from "./db.mjs";
 import { auth, limiter, tidy } from "./auth.mjs";
 import { addMonth, billing, plan } from "./billing.mjs";
-import { Refused, parse, record, snapshot } from "./observations.mjs";
+import { FRESH, Refused, parse, record, snapshot } from "./observations.mjs";
 import { history, ranges } from "./history.mjs";
 import {
   defaults,
@@ -538,7 +538,8 @@ export function createRelay({
       entitled = bills.entitled(sub),
       prefs = settings(db, ws);
     // Says that a runner is meant to sit idle, or takes that back. What it passes over right now is what it is kept from.
-    const keepIdle = ([source, repo, name], on) => {
+    // `again`: it is kept already, and no longer for what it passes over now either.
+    const keepIdle = ([source, repo, name], on, again = false) => {
       const r = db.get(
         "SELECT * FROM runners WHERE workspace = ? AND source = ? AND repo = ? AND name = ? AND gone IS NULL",
         ws,
@@ -547,11 +548,20 @@ export function createRelay({
         name,
       );
       // Only a runner that several repositories share can be kept from some of them.
-      if (!r || r.repo || !!r.kept === on) return false;
+      if (!r || r.repo || (!!r.kept === on && !(on && again))) return false;
       const one = { ...r, labels: JSON.parse(r.labels) },
-        not = (snapshot(db, ws, now).queued || [])
-          .filter((j) => fit(j, one))
-          .map((j) => j.repo);
+        d = snapshot(db, ws, now),
+        serves = d.runners?.find(
+          (x) => x.kept && !x.repo && x.source === source && x.name === name,
+        )?.serves,
+        passed = [
+          ...new Set(
+            (d.queued || []).filter((j) => fit(j, one)).map((j) => j.repo),
+          ),
+        ],
+        dropped = passed.filter((x) => serves?.includes(x)),
+        not = [...(r.kept && on ? JSON.parse(r.kept).not : []), ...passed];
+      if (r.kept && on && !dropped.length) return false;
       db.run(
         "UPDATE runners SET kept = ? WHERE workspace = ? AND source = ? AND repo = ? AND name = ?",
         on ? JSON.stringify({ at: now, not: [...new Set(not)] }) : null,
@@ -564,7 +574,12 @@ export function createRelay({
         db,
         ws,
         now,
-        name + (on ? " is meant to stay idle" : " should take any job again"),
+        name +
+          (dropped.length && on
+            ? " no longer runs work from " + listed(dropped, 6)
+            : on
+              ? " is meant to stay idle"
+              : " should take any job again"),
       );
       return true;
     };
@@ -664,6 +679,21 @@ export function createRelay({
               ws,
             ).n,
             prefs,
+            // An all-clear only covers what was looked at.
+            cover: collectors()
+              .filter((c) => c.observed)
+              .map((c) => ({
+                ...JSON.parse(c.coverage),
+                old: now - c.observed > FRESH,
+              }))
+              .reduce(
+                (a, c) => ({
+                  fresh: a.fresh + (c.old ? 0 : c.fresh),
+                  total: a.total + c.total,
+                  failed: a.failed || c.old || !!c.errors || !!c.pending,
+                }),
+                { fresh: 0, total: 0, failed: false },
+              ),
             idle: db
               .all(
                 "SELECT name FROM runners WHERE workspace = ? AND kept IS NOT NULL AND gone IS NULL ORDER BY name",
@@ -926,7 +956,7 @@ export function createRelay({
             Array.isArray(key) &&
             key.length === 3 &&
             key.every((x) => typeof x === "string"),
-          done = good && keepIdle(key, form.on === "1");
+          done = good && keepIdle(key, form.on === "1", form.again === "1");
         if (done) refresh();
         if (/json/.test(req.headers.accept || "")) return data({ ok: done });
         flash(done ? "Saved." : "Nothing changed.", !done);
@@ -1170,19 +1200,24 @@ export function createRelay({
         }
         const s = JSON.parse(i.subject);
         if (route.startsWith("POST") && action === "idle") {
-          const names = Object.entries(s.deaf || {})
-            .filter(([key]) => {
-              const [source, name, more] = key.split("|");
-              return !more && keepIdle([source, "", name], true);
-            })
-            .map(([, name]) => name);
+          const again = form.again === "1",
+            names = Object.entries((again ? s.reserved : s.deaf) || {})
+              .filter(([key]) => {
+                const [source, name, more] = key.split("|");
+                return !more && keepIdle([source, "", name], true, again);
+              })
+              .map(([, name]) => name);
           if (names.length) refresh();
           flash(
-            names.length
-              ? listed(names, 6) +
+            names.length && again
+              ? "Saved. Relay no longer expects " +
+                  listed(names, 6) +
+                  " to take that work, unless nothing else can."
+              : names.length
+                ? listed(names, 6) +
                   (names.length === 1 ? " is" : " are") +
                   " meant to stay idle. You can change that in Settings, under Runners."
-              : "Nothing changed. That runner is gone, or was marked already.",
+                : "Nothing changed. That runner is gone, or was marked already.",
             !names.length,
           );
           return go("/alerts/" + id);
@@ -1275,7 +1310,7 @@ export function createRelay({
         email: me.email,
         jobs: all(
           "jobs",
-          `id, source, repo, name, run, labels, runner, status, result, created, start, "end"`,
+          `id, source, repo, name, run, number, workflow, branch, labels, runner, status, result, created, start, "end"`,
         ).map((j) => ({ ...j, labels: JSON.parse(j.labels) })),
         runners: all(
           "runners",

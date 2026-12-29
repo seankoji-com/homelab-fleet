@@ -367,6 +367,14 @@ function decide(x, all, waiting, mates, route, now, holds) {
     };
   if (state === "open") {
     if (!may) return unsent;
+    // The same line does this often and clears by itself, which this route has heard within the day.
+    if (silent && !late.length && x.echoed && x.waited < HOUR)
+      return {
+        why: "This line often goes over its limit and clears by itself, so Relay messages you about it at most once a day. You hear at once if many more jobs join or a runner stops.",
+        what: "If it has not cleared, you hear at",
+        next: Math.min(x.echoed + DAY, now + HOUR - x.waited),
+        gone: GONE.untrue,
+      };
     if (silent) {
       // An earlier message already named these machines, so further stuck jobs can share one follow-up.
       const named = mates.findLast((r) =>
@@ -588,7 +596,25 @@ export function dispatch(
                 .map(read)
             : [],
         was = pool.get(i.id),
-        { say, keep, ...rest } = decide(x, rows, was, mates, route, now, holds);
+        echoed =
+          x.echo &&
+          db.get(
+            "SELECT max(d.delivered) t FROM covers k JOIN deliveries d ON d.id = k.delivery JOIN incidents i ON i.id = k.incident WHERE i.workspace = ? AND i.key = ? AND i.id <> ? AND d.channel = ? AND k.event = 'opened' AND d.delivered > ?",
+            ws,
+            i.key,
+            i.id,
+            route.id,
+            now - DAY,
+          ).t,
+        { say, keep, ...rest } = decide(
+          { ...x, echoed },
+          rows,
+          was,
+          mates,
+          route,
+          now,
+          holds,
+        );
       outlook.get(i.id)[route.id] = {
         why: rest.why,
         what: rest.what,

@@ -33,8 +33,9 @@ The setup page gives you three commands. They download `relay-collector.mjs`, pa
 
 - The collector is one file with no dependencies. It needs Node 22 or later and runs on Linux, macOS or Windows.
 - It reads GitHub with GET requests only. Your GitHub token stays in `~/.relay` on that machine, or comes from `gh` with `--use-gh`.
-- It sends repository, job, step and runner names, labels, results and times. It never sends code, logs or the token.
+- It sends repository, workflow, branch, job, step and runner names, run numbers, labels, results and times. It never sends code, logs or the token.
 - `node relay-collector.mjs service` writes a systemd or launchd entry, or prints a Task Scheduler command. It also prints how to start it, restart it and read its log.
+- A collector downloaded before run numbers existed keeps working. Download it again to see them. Until then the queue tells two alike jobs apart by the end of their run ID.
 - `node relay-collector.mjs check` tests GitHub access and names any missing permission.
 - In an organisation, the collector reads shared runners. If some runners are registered to single repositories, pair with `--repos a,b` and also grant repository Administration, read-only. Without that, Relay does not know those runners exist and may report that nothing matches.
 - For a second GitHub account, set `RELAY_HOME` to another folder and pair again.
@@ -88,7 +89,7 @@ One problem is one alert. It reminds you daily while it needs you, and speaks ag
 
 The other events are `opened`, `changed` (same alert, new cause), `worse` (same cause, clearly more jobs or longer waits), `eased` (fixed, jobs still in line), `reminder`, `plan`, `weekly` and `test`.
 
-**What you hear, and when.** Every open alert's page has a line for each route: whether it was told, why Relay is holding back, and when the next message comes if nothing changes. The same rules decide the messages, and the page is worked out again when you mute, unmute or change a setting, so the page and a message never promise different things. "Nothing else looks broken" is said only after a complete reading, with every runner online and no other alert open.
+**What you hear, and when.** Every open alert's page has a line for each route: whether it was told, why Relay is holding back, and when the next message comes if nothing changes. The same rules decide the messages, and the page is worked out again when you mute, unmute or change a setting, so the page and a message never promise different things. "Nothing else looks broken" is said only after a complete reading of every repository, with every runner online and no other alert open.
 
 One message can cover several alerts. A webhook gets all of them in `incidents`, each with its own `id`, `event`, `title`, `why`, `todo`, `command` and `url`. `event` and `incident` describe the most pressing one. `asOf` is the time of the reading behind the message.
 
@@ -96,10 +97,13 @@ One message can cover several alerts. A webhook gets all of them in `incidents`,
 
 Relay can't know what you intend, so it asks where the question comes up. Every answer is listed on the Alerts page, can be changed in Settings, and is dated in Trends.
 
-- **A runner kept idle on purpose.** Say so with one tap on its card in Queue, on the alert's page or in Settings. Relay then stops expecting it to take jobs from repositories that it was passing over. It still reports the runner if it stops taking work from repositories it has served, or if nothing else can run a job. This is offered for runners that a whole organisation shares, because only those can be kept from a repository.
+- **A runner kept idle on purpose.** Say so with one tap on its card in Queue, on the alert's page or in Settings. Relay then stops expecting it to take jobs from repositories that it was passing over. It still reports the runner if it stops taking work from repositories it has served, or if nothing else can run a job. If it is no longer meant to do some of that work, one tap on the same card or page says so. This is offered for runners that a whole organisation shares, because only those can be kept from a repository.
 - **A wait that is normal.** An alert about a long wait asks whether that is usual for those labels, and suggests a number. Other labels keep the general limit.
-- **Learned waits.** If one line goes over the general limit three times in a week and clears by itself each time, with every matching runner working, Relay allows a fifth more than the longest of those waits. It does this once per line, never beyond an hour, and says so in the third recovery message. Leave the number empty in Settings to go back. Relay then won't learn that line again.
-- **Runners created for one job.** GitHub marks them as ephemeral. Relay remembers their labels and how long one usually takes to start, waits twice that (5 to 15 minutes, or 10 without history), and then says that none has started. It doesn't tell you to wake or register a runner that was meant to disappear. Three recent jobs on runners that were never listed for long count as the same sign. The first job ever with a new label can still bring one alert.
+- **Learned waits.** If one line goes over its limit at least three times in a week, over 20 hours or more, and clears by itself each time with every matching runner working, Relay allows a fifth more than the longest of the last three waits. It says so in that recovery message. When the house grows it can do so again, never beyond an hour, and then says that the line is getting slower. It never moves a limit that you set. Leave the number empty in Settings to go back to the general limit. Relay then won't learn that line again.
+- **When a runner has left.** For a week after a matching runner was removed from GitHub or lost its labels, a longer wait is not learned. The alert names the runner and says how to get it back. A runner that was replaced, or had been offline for a day before it was removed, does not count.
+- **Once a day.** After three such alerts in a week that Relay may not learn from, or not yet, it messages you about that line at most once a day and says so. The Alerts page still shows every one. You hear at once if a job waits for an hour, many more jobs join, or a runner stops.
+- **Runners created for one job.** GitHub marks them as ephemeral. Relay remembers their labels, how many it has seen at once and how long one usually takes to start, waits twice that (5 to 15 minutes, or 10 without history), and then says that none has started. Time that a job spent queueing for a place is not counted as start time. With as many running as Relay has ever seen, it says after about two minutes that they may be at their maximum. It doesn't tell you to wake or register a runner that was meant to disappear. Three recent jobs on runners that were never listed for long count as the same sign. The first job ever with a new label can still bring one alert.
+- **An ordinary runner that is offline comes first.** If a registered runner matches a job and is off, or was removed within the week, Relay names it, even if you once tried a one-job runner with the same labels. Created runners count as the usual way only if one has started such a job since that runner went away, or if they ran at least five of the last ten and one within a week. Then the message starts with whatever creates them and offers the other machine second.
 - **Muting** covers one alert, including word that it gets worse. The next alert like it is not muted, so use the answers above for something that is normal.
 
 ### Quiet hours
@@ -206,9 +210,10 @@ The launchd job runs `collector/` straight from the working tree, so a change th
 
 - A waiting job is unassigned, queued, asks for a self-hosted runner and was checked in the last three minutes.
 - "At least" means some repositories were not checked, so more jobs may be waiting. A reading older than three minutes keeps its facts and loses its advice.
-- In the private view, the collector reads quiet repositories in turn. While some were not read in the last three minutes, the headline gives the number checked and never says "Keeping up". What was seen to be stuck or falling behind is still said plainly.
+- Both collectors read quiet repositories in turn. The household one keeps up to about 125 fresh. While some were not read in the last three minutes, the headline gives the number checked and never says "Keeping up", and the Alerts page says "Nothing seen that needs you". Households also see about how often each repository is read, worked out from how many were read in three minutes. What was seen to be stuck or falling behind is still said plainly.
 - The private view shows Sydney time and says so, wherever it is opened. Households see their browser's time.
-- The private view counts readings. It speaks of "the last day" only from half a day of them, and calls a runner idle only after a quarter of an hour of idle readings.
+- A runner's busy share is of "the last day" only after half a day of readings, or 12 hours online for a household. Before that it says how much it is a share of. The private view counts readings and calls a runner idle only after a quarter of an hour of idle readings.
+- A household's queue shows each job's run number, and the branch too where two jobs have the same name. You can filter by either.
 - Age starts when GitHub creates the job. Approvals and dependencies may delay when it can start.
 - Label matching ignores case. GitHub does not tell Relay which repositories a runner group allows, so an idle match can still be refused.
 - A runner that has been idle for three minutes while a job it could run waited is not counted as spare capacity. Its card says how many jobs it has not taken, and all of them share one card under "What to do next".
@@ -224,7 +229,7 @@ The launchd job runs `collector/` straight from the working tree, so a change th
 ## Development
 
 - `npm test` runs every unit and end-to-end test. The household tests start real servers and collectors on loopback against a synthetic GitHub.
-- `npm run saas:ui -- OUTPUT_DIR` drives every household flow in Chromium at 1440 and 390 pixels and saves screenshots. Its five parts run side by side. Add `new`, `rack`, `house`, `trust` or `normal` to run one. Set `RELAY_PLAYWRIGHT` and `RELAY_CHROMIUM` if Playwright is installed elsewhere.
+- `npm run saas:ui -- OUTPUT_DIR` drives every household flow in Chromium at 1440 and 390 pixels and saves screenshots. Its six parts run side by side. Add `new`, `rack`, `house`, `trust`, `normal` or `cause` to run one. Set `RELAY_PLAYWRIGHT` and `RELAY_CHROMIUM` if Playwright is installed elsewhere.
 - After editing `lib/diagnosis.js`, run `npm run sync` to update the copy inside `lib/live.html`. A test checks this.
 - `node tests/display.mjs OUTPUT_DIR` checks the private view, machine pictures and replay in Chromium. It uses made-up data and never reads `.state`.
 

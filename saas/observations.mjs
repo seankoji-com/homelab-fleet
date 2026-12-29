@@ -93,6 +93,10 @@ export function parse(body) {
       step: text(j.step || "", 300, "step"),
       seen: int(j.seen, "seen"),
       host: maybe(j.host, "runner number"),
+      // Collectors from before these were read do not send them.
+      number: maybe(j.number, "run number"),
+      workflow: text(j.workflow || "", 200, "workflow"),
+      branch: text(j.branch || "", 255, "branch"),
     })),
     gone: list(body.gone || [], 1000, "gone").map((id) => int(id, "gone")),
   };
@@ -133,10 +137,11 @@ export function record(db, collector, body, now) {
     const first = !collector.observed;
     for (const j of body.jobs)
       db.run(
-        `INSERT INTO jobs (workspace, id, source, repo, name, run, labels, runner, status, result, created, start, "end", step, seen, host)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        `INSERT INTO jobs (workspace, id, source, repo, name, run, labels, runner, status, result, created, start, "end", step, seen, host, number, workflow, branch)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT (workspace, id) DO UPDATE SET runner = excluded.runner, status = excluded.status, result = excluded.result,
-           start = excluded.start, "end" = excluded."end", step = excluded.step, seen = excluded.seen, labels = excluded.labels, host = excluded.host
+           start = excluded.start, "end" = excluded."end", step = excluded.step, seen = excluded.seen, labels = excluded.labels, host = excluded.host,
+           number = coalesce(excluded.number, number), workflow = coalesce(nullif(excluded.workflow, ''), workflow), branch = coalesce(nullif(excluded.branch, ''), branch)
          WHERE jobs."end" IS NULL OR excluded."end" IS NOT NULL`,
         ws,
         j.id,
@@ -154,6 +159,9 @@ export function record(db, collector, body, now) {
         j.step,
         Math.min(now, j.seen + shift),
         j.host,
+        j.number,
+        j.workflow,
+        j.branch,
       );
     for (const id of body.gone)
       db.run(
@@ -302,7 +310,8 @@ function inventory(db, ws, source, runners, at, first) {
           (added.length ? " gained " + added.join(", ") : "") +
           (added.length && removed.length ? " and" : "") +
           (removed.length ? " lost " + removed.join(", ") : ""),
-        { ...subject, labels: [...new Set([...r.labels, ...removed])] },
+        // `labels` finds the jobs that the change may have touched. `before` is what it really had.
+        { ...subject, labels: [...new Set([...r.labels, ...removed])], before },
       );
   }
   for (const r of known.values()) {
@@ -349,7 +358,7 @@ function onDemand(db, ws, now) {
       .map((r) => ({ ...r, labels: JSON.parse(r.labels) })),
     ran = db
       .all(
-        `SELECT source, repo, labels, runner, created, start FROM jobs j WHERE workspace = ? AND created > ? AND start IS NOT NULL AND runner <> ''
+        `SELECT source, repo, labels, runner, created, start, "end" FROM jobs j WHERE workspace = ? AND created > ? AND start IS NOT NULL AND runner <> ''
            AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.workspace = j.workspace AND r.source = j.source AND r.name = j.runner
              AND r.ephemeral = 0 AND (r.gone IS NULL OR r.seen - r.first > ?))
          ORDER BY created DESC LIMIT 300`,
@@ -358,13 +367,28 @@ function onDemand(db, ws, now) {
         HOUR,
       )
       .map((j) => ({ ...j, labels: JSON.parse(j.labels) })),
-    usual = (jobs) =>
-      jobs.length < 3
-        ? null
-        : percentile(
-            jobs.map((j) => Math.max(0, j.start - j.created)),
-            0.95,
-          ),
+    // How long creating one takes, from jobs that did not have to queue for it. If another job on such a runner ended
+    // while this one waited, it may only have been waiting for that place.
+    usual = (jobs) => {
+      const ends = jobs.flatMap((j) => j.end ?? []).sort((a, b) => a - b),
+        waits = [];
+      let n = 0;
+      for (const j of [...jobs].sort((a, b) => a.created - b.created)) {
+        while (ends[n] <= j.created) n++;
+        if (!(ends[n] <= j.start)) waits.push(Math.max(0, j.start - j.created));
+      }
+      return waits.length < 3 ? null : percentile(waits, 0.8);
+    },
+    // The most that ever ran at the same time.
+    most = (jobs) => {
+      let n = 0,
+        top = 0;
+      for (const [, x] of jobs
+        .flatMap((j) => [[j.start, 1], ...(j.end ? [[j.end, -1]] : [])])
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1]))
+        top = Math.max(top, (n += x));
+      return top;
+    },
     lines = new Map();
   for (const j of ran) {
     if (marked.some((p) => fit(j, p))) continue;
@@ -372,15 +396,19 @@ function onDemand(db, ws, now) {
     (lines.get(key) || lines.set(key, []).get(key)).push(j);
   }
   return [
-    ...marked.map((p) => ({
-      source: p.source,
-      repo: p.repo,
-      labels: p.labels,
-      // One name that registers again after each job is one machine, not a series of new ones.
-      series: p.names > 1,
-      usual: usual(ran.filter((j) => fit(j, p))),
-      last: { name: p.name, at: p.at },
-    })),
+    ...marked.map((p) => {
+      const jobs = ran.filter((j) => fit(j, p));
+      return {
+        source: p.source,
+        repo: p.repo,
+        labels: p.labels,
+        // One name that registers again after each job is one machine, not a series of new ones.
+        series: p.names > 1,
+        usual: usual(jobs),
+        most: most(jobs),
+        last: { name: p.name, at: p.at },
+      };
+    }),
     ...[...lines.values()]
       .filter((jobs) => {
         const names = new Set(jobs.map((j) => j.runner)).size;
@@ -392,10 +420,89 @@ function onDemand(db, ws, now) {
         labels: jobs[0].labels,
         series: true,
         usual: usual(jobs),
+        most: most(jobs),
         last: { name: jobs[0].runner, at: jobs[0].start },
       })),
   ];
 }
+
+// Whether an ordinary runner that is away does this kind of work, although runners are, or were, also created for it.
+// Created ones do it if one has started such a job since that runner went away, or if they ran at least five of the
+// last ten and one of them within a week. Otherwise the missing machine is the reason that nothing starts.
+function owned(db, ws, j, rows, now) {
+  const away = rows.filter(
+    (r) =>
+      !r.ephemeral &&
+      (r.gone ? r.gone > now - 7 * DAY : r.status === "offline") &&
+      fit(j, r),
+  );
+  if (!away.length) return false;
+  const lasting = new Set(
+      rows
+        .filter((r) => !r.ephemeral && (!r.gone || r.seen - r.first > HOUR))
+        .map((r) => r.source + "\n" + r.name),
+    ),
+    ran = db
+      .all(
+        "SELECT source, repo, labels, runner, start FROM jobs WHERE workspace = ? AND source = ? AND labels = ? AND created > ? AND start IS NOT NULL AND runner <> '' ORDER BY created DESC LIMIT 60",
+        ws,
+        j.source,
+        JSON.stringify(j.labels),
+        now - 30 * DAY,
+      )
+      .map((x) => ({ ...x, labels: j.labels }))
+      .filter((x) => away.some((r) => fit(x, r)))
+      .slice(0, 10),
+    made = ran.filter((x) => !lasting.has(x.source + "\n" + x.runner)),
+    last = Math.max(0, ...made.map((x) => x.start)),
+    since = Math.max(...away.map((r) => r.gone || r.since));
+  return !(last > since || (made.length >= 5 && last > now - 7 * DAY));
+}
+
+// Runners that served a line until this week: removed from GitHub, or given other labels. One that lasted under an
+// hour, or had already been offline for a day, is not missed.
+const leavers = (db, ws, rows, now) => [
+  ...rows
+    .filter(
+      (r) =>
+        r.gone > now - 7 * DAY &&
+        !r.ephemeral &&
+        r.seen - r.first > HOUR &&
+        !(r.status === "offline" && r.gone - r.since > DAY),
+    )
+    .map((r) => ({
+      name: r.name,
+      repo: r.repo,
+      source: r.source,
+      labels: r.labels,
+      first: r.first,
+      at: r.gone,
+    })),
+  ...db
+    .all(
+      "SELECT at, subject FROM changes WHERE workspace = ? AND at > ? AND kind = 'labels'",
+      ws,
+      now - 7 * DAY,
+    )
+    .flatMap(({ at, subject }) => {
+      const s = JSON.parse(subject),
+        // Still registered, or it is on the list above.
+        r = rows.find(
+          (r) =>
+            !r.gone && runnerKey(r) === runnerKey({ ...s, name: s.runner }),
+        );
+      if (!r) return [];
+      return {
+        name: s.runner,
+        repo: s.repo,
+        source: s.source,
+        labels: s.before || s.labels,
+        first: r.first,
+        at,
+        relabelled: true,
+      };
+    }),
+];
 
 // Repositories that a kept runner works for: any it has taken a job from since it was marked, or before that unless it
 // was passing them over at the time.
@@ -470,6 +577,7 @@ export function snapshot(db, ws, now) {
       busy: r.state === "busy",
       since: r.since,
       first: r.first,
+      seen: r.seen,
       gone: r.gone,
       host: r.host,
       ...(r.ephemeral && { ephemeral: true }),
@@ -500,6 +608,17 @@ export function snapshot(db, ws, now) {
       )
     )
       r.oneoff = true;
+  const asked = new Map();
+  if (demand.length)
+    for (const j of queued) {
+      const key = [j.source, j.repo, ...j.labels].join("\n");
+      if (!asked.has(key))
+        asked.set(
+          key,
+          demand.some((p) => fit(j, p)) && owned(db, ws, j, rows, now),
+        );
+      if (asked.get(key)) j.own = true;
+    }
   const n = (text, ...args) => db.get(text, ws, ...args).n,
     from = observed - 600000;
   const totals = {};
@@ -531,6 +650,7 @@ export function snapshot(db, ws, now) {
     running,
     recent,
     gone: rows.filter((r) => r.gone && !r.ephemeral && r.gone > now - 7 * DAY),
+    left: leavers(db, ws, rows, now).filter((r) => live.has(r.source)),
     demand,
     other: seen.length - queued.length - running.length,
     incomplete:

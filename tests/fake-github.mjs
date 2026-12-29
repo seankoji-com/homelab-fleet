@@ -65,6 +65,9 @@ export async function fakeGitHub({ owner, kind = "Organization", token }) {
           : "queued";
     return {
       id: r.id,
+      name: r.workflow ?? "CI",
+      run_number: r.number ?? r.id - 1000,
+      head_branch: r.branch ?? "main",
       run_attempt: r.attempt,
       status: state,
       updated_at: iso(

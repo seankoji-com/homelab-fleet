@@ -28,6 +28,7 @@ import {
   restart,
   roughly,
   called,
+  departed,
   runnerKey,
 } from "../lib/diagnosis.js";
 import { FRESH, job as asJob, snapshot } from "./observations.mjs";
@@ -84,6 +85,7 @@ const lined = (s, j) => limitOf(j, { limits: limits(s) }, s.longWait * MINUTE);
 const lineOf = (i) => ({
   source: i.s.source,
   labels: i.s.wants[0]?.labels || [],
+  repo: i.s.wants[0]?.repo,
 });
 // Beside runners that work, an idle one is reported once a job has waited this long.
 const beside = (ms) => Math.min(ms, HOUR);
@@ -435,7 +437,7 @@ export function conditions(db, ws, now, open = []) {
         x.why +
         (pace ? pace.text : ""),
       todo:
-        pace?.stands && !x.made
+        pace?.stands && !x.made && !x.spare
           ? // A line in which nothing starts is stuck behind something, and more hardware would only hide that.
             "Nothing in this line has started for an hour. Check what " +
             listed(
@@ -452,16 +454,20 @@ export function conditions(db, ws, now, open = []) {
             (x.command
               ? x.todo[0].toLowerCase() + x.todo.slice(1)
               : "add another runner with " + quoted(j.labels) + ".")
-          : pace?.grows && !x.command && !x.made
+          : pace?.grows && !x.command && !x.made && !x.spare
             ? "More jobs join this line than leave it. Add another runner with " +
               quoted(j.labels) +
               ", or cancel runs you no longer need."
             : x.todo,
       command: x.command || "",
-      subject: { ...subject(list.map(([j]) => j)), pool: poolOf(j) },
+      subject: {
+        ...subject(list.map(([j]) => j)),
+        pool: poolOf(j),
+        left: x.left || [],
+      },
       size,
       paced: true,
-      // Nothing was wrong with the runners, so this may be an ordinary busy moment.
+      // Nothing was wrong with the runners that are left, so this may be an ordinary busy moment.
       calm: !x.command && !x.made,
       peak: at - j.created,
       label: lineName(j, true),
@@ -617,6 +623,10 @@ function heldBack(list, diag, at, old, proven, aside) {
       slots,
       names,
       deaf,
+      // Kept idle on purpose, but passing over work that it has done before.
+      reserved: line
+        ? Object.fromEntries(Object.values(slots).filter(([k]) => aside(k)))
+        : {},
       line,
       holding: old ? holding(old) : at,
     },
@@ -634,13 +644,24 @@ function heldBack(list, diag, at, old, proven, aside) {
         " not been seen to take a job either since this was reported."
       : "",
     // Only a runner that a whole organisation shares can be kept from some of its repositories.
+    // One that is kept idle already is not asked about again. What may have changed is which work it is kept for.
+    open = held
+      .filter((l) => !aside(l[0][1].slot))
+      .map((l) => l[0][1].slotName),
     meant =
-      line && !own
-        ? " If " +
-          listed(names, 4) +
-          (names.length === 1 ? " is" : " are") +
-          " meant to stay idle, say so on this alert’s page."
-        : "";
+      !line || own
+        ? ""
+        : open.length
+          ? " If " +
+            listed(open, 4) +
+            (open.length === 1 ? " is" : " are") +
+            " meant to stay idle, say so on this alert’s page."
+          : " If " +
+            listed(names, 4) +
+            (names.length === 1 ? " is" : " are") +
+            " no longer meant to run work from " +
+            listed(repos, 4) +
+            ", say so on this alert’s page.";
   if (held.length === 1) {
     const a = list.find((a) => a.jobs.includes(first[0])),
       advice = a.todo.replace("this repository", listed(repos, 6));
@@ -1750,6 +1771,7 @@ export function evaluate(db, ws, now, base) {
     // Free every key first, so that two incidents can trade causes without colliding.
     for (const [x, i] of pairs)
       if (i.key !== x.key) set(i, { key: "moving:" + i.id });
+    const settled = s;
     for (const x of found.values()) {
       const old = pairs.get(x) || resumed(x),
         habit = old ? old.s.habit : nightly(db, ws, x, now),
@@ -1773,7 +1795,15 @@ export function evaluate(db, ws, now, base) {
         if (s.slots)
           for (const k of ["slots", "deaf", "holding"]) x.subject[k] = s[k];
         x.subject.peak = Math.max(s.peak || 0, x.peak);
+        x.subject.size = Math.max(s.size || 0, x.size);
         x.subject.calm = x.calm && !s.slots && s.calm !== false;
+        if (x.subject.calm) {
+          const again = habits(db, ws, settled, x.subject, x.key, now, d);
+          x.todo += again.hint;
+          // A queue well beyond what this line is used to is news at once.
+          x.echo = again.known && x.size < 2 * again.size + 10;
+          x.subject.hushed = x.echo;
+        }
       }
       x.subject.returned = old?.idle ? now : old?.s.returned;
       const fields = {
@@ -1902,6 +1932,7 @@ export function evaluate(db, ws, now, base) {
             size: x.size,
             paced: x.paced,
             label: x.label,
+            echo: x.echo,
           },
           i.s.origin ? { first: i.s.origin.title } : {},
         );
@@ -1966,7 +1997,7 @@ export function evaluate(db, ws, now, base) {
             .join(" "),
           over,
         );
-        const normal = learn(db, ws, s, first, now),
+        const normal = learn(db, ws, s, first, now, d),
           said = {
             title: v.title,
             text: [lasted, v.text, normal].filter(Boolean).join(" "),
@@ -2064,6 +2095,7 @@ export function evaluate(db, ws, now, base) {
         sure =
           !d.incomplete &&
           !d.silent.length &&
+          d.coverage >= d.total &&
           d.runners.every((r) => online(r) || r.oneoff);
       const todo =
         (others
@@ -2102,58 +2134,132 @@ export function evaluate(db, ws, now, base) {
   });
 }
 
-// Three times in a week that one line went over the general limit and cleared by itself, with every runner working, is
-// how that line behaves. Relay then allows for it, once and never beyond an hour, and says so. It returns what to say.
+// A line that goes over its limit and clears by itself, with every runner that is left working, is probably ordinary for
+// that house. Three times in a week, over most of a day at least, are enough to allow for it. That can happen again when
+// the house grows, but never beyond an hour, never against a limit that the household set itself, and not in the week
+// after a runner left the line, because then the wait is the price of that.
 const ROUTINE = 3;
-function learn(db, ws, s, i, now) {
-  if (i.kind !== "wait" || !i.s.pool || s.longWait * MINUTE >= HOUR) return "";
-  const key = i.s.source + ":" + i.s.pool;
-  if (s.lines[key]) return "";
-  const past = db
-    .all(
-      "SELECT * FROM incidents WHERE workspace = ? AND key = ? AND resolved IS NOT NULL AND opened > ? ORDER BY resolved DESC, rowid DESC LIMIT ?",
-      ws,
-      i.key,
-      now - 7 * DAY,
-      ROUTINE,
-    )
-    .map(load);
-  if (
-    past.length < ROUTINE ||
-    past.some(
+// `last` is when the newest of these alerts opened.
+function habits(db, ws, s, subject, key, now, d, last = now) {
+  const line = subject.source + ":" + subject.pool,
+    set = s.lines[line],
+    limit = lined(s, lineOf({ s: subject })),
+    rows = db
+      .all(
+        "SELECT * FROM incidents WHERE workspace = ? AND key = ? AND resolved IS NOT NULL AND opened > ? ORDER BY resolved DESC, rowid DESC LIMIT 50",
+        ws,
+        key,
+        Math.max(now - 7 * DAY, set?.at || 0),
+      )
+      .map(load),
+    odd = rows.findIndex(
       (o) =>
         o.outcome !== "recovered" ||
         !o.s.calm ||
         o.told.some((f) => f.replace("heard:", "") !== "wait"),
-    )
-  )
-    return "";
-  const peak = Math.max(...past.map((o) => o.s.peak)),
-    minutes = Math.ceil((peak * 1.2) / (5 * MINUTE)) * 5;
-  if (minutes > 60 || minutes <= s.longWait) return "";
-  setLine(db, ws, key, { minutes, by: "relay", at: now });
-  const name = lineName(i.s.wants[0], true).slice(" for ".length);
+    ),
+    past = odd < 0 ? rows : rows.slice(0, odd),
+    n = past.length,
+    peak = Math.max(0, ...past.slice(0, ROUTINE).map((o) => o.s.peak)),
+    minutes = Math.ceil((peak * 1.2) / (5 * MINUTE)) * 5,
+    left = departed(lineOf({ s: subject }), d).map((r) => r.name),
+    // Only Relay's own limit moves by itself, and an hour is as far as it goes.
+    mine =
+      (!set || (set.by === "relay" && set.minutes != null)) && limit < HOUR,
+    long = minutes > 60,
+    spread = n > 0 && last - past.at(-1).opened >= 20 * HOUR,
+    enough = n >= ROUTINE;
+  return {
+    n,
+    past,
+    peak,
+    minutes,
+    limit,
+    left,
+    mine,
+    long,
+    set,
+    size: Math.max(0, ...past.map((o) => o.s.size || 0)),
+    learns:
+      enough &&
+      mine &&
+      spread &&
+      // A new limit is always announced, so an alert that was kept quiet cannot be the one that sets it.
+      !subject.hushed &&
+      !left.length &&
+      !long &&
+      minutes * MINUTE > limit,
+    // Said often enough, and not about to be learned. From here on once a day will do.
+    known: enough && mine && (left.length > 0 || long || !spread),
+    hint: left.length
+      ? " If it is meant to stay like this, say on this alert’s page what wait is normal now."
+      : n > 1 && (!mine || long)
+        ? " It has cleared by itself " +
+          n +
+          " times this week. If a wait like this is fine, set a longer limit on this alert’s page."
+        : set?.by === "relay" && set.minutes
+          ? " Relay had learned that " +
+            set.minutes +
+            " minutes is normal for this line. You can change that on this alert’s page."
+          : "",
+  };
+}
+// Allows for a habit once it is one, and returns what to say about it.
+function learn(db, ws, s, i, now, d) {
+  if (i.kind !== "wait" || !i.s.pool || !d) return "";
+  const h = habits(db, ws, s, i.s, i.key, now, d, i.opened),
+    was = Math.round(h.limit / MINUTE),
+    name = lineName(i.s.wants[0], true).slice(" for ".length),
+    often =
+      "This line has gone over " +
+      was +
+      " minutes " +
+      h.n +
+      " times in a week and cleared by itself each time, within " +
+      roughly(h.peak) +
+      ". ";
+  if (!h.learns)
+    // Said once, when it starts to hold.
+    return h.known && h.n === ROUTINE
+      ? often +
+          (h.left.length
+            ? "Relay does not take that as normal, because " +
+              listed(h.left) +
+              " left this line within the last week. If it is meant to stay like this, say on this alert’s page what wait is normal now. Until then"
+            : h.long
+              ? "Relay never takes a wait of about an hour as normal by itself. If it is fine here, say so on this alert’s page. Until then"
+              : "Until it is clear whether that is usual here,") +
+          " you hear about it at most once a day, unless a job waits for an hour or many more jobs join."
+      : "";
+  const key = i.s.source + ":" + i.s.pool;
+  setLine(db, ws, key, {
+    minutes: h.minutes,
+    by: "relay",
+    at: now,
+    ...(h.set && { was: h.set.minutes }),
+  });
   noteChange(
     db,
     ws,
     now,
     "Relay learned that waits of up to " +
-      minutes +
+      h.minutes +
       " minutes are normal for " +
-      name.replaceAll("`", ""),
+      name.replaceAll("`", "") +
+      (h.set ? ", was " + h.set.minutes : ""),
   );
   return (
-    "This line has gone over " +
-    s.longWait +
-    " minutes " +
-    ROUTINE +
-    " times in a week and cleared by itself each time, within " +
-    roughly(peak) +
-    ". From now on Relay treats up to " +
-    minutes +
+    often +
+    "From now on Relay treats up to " +
+    h.minutes +
     " minutes as normal for " +
     name +
-    ". You can change that on this alert’s page."
+    (h.set
+      ? ". That was " +
+        h.set.minutes +
+        " minutes, so this line is getting slower. If you did not expect that, another runner would help"
+      : "") +
+    ". You can change the limit on this alert’s page."
   );
 }
 // Settings a household can change from the page where the question comes up. Every change is dated in Trends.

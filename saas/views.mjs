@@ -1,5 +1,5 @@
 // Server-rendered pages. Every form works without JavaScript.
-import { count, duration, listed } from "../lib/diagnosis.js";
+import { count, duration, listed, roughly } from "../lib/diagnosis.js";
 import { plan } from "./billing.mjs";
 import { kinds, REPLACED, withdrawn } from "./notify.mjs";
 import { ended } from "./incidents.mjs";
@@ -143,7 +143,7 @@ export const landing = (ctx) =>
 <div><h2>Alerts you can believe</h2><p>One alert per problem, however many pushes or repositories hit it, and another word if the queue really gets worse. “Recovered” means Relay saw it fixed. A cancelled job or a removed runner is reported as exactly that. Send alerts to ntfy, Discord, Slack or your own webhook, and set quiet hours for machines that sleep.</p></div>
 <div><h2>History you can act on</h2><p>See which labels cost the most waiting, how long each machine was down, which jobs never ran, and what changed after you added a runner. History goes back 90 days.</p></div></section>
 <section class="split"><div><h2>Why not GitHub’s runner page?</h2><p>It is free and shows which runners are online now. It does not say why a job is waiting, message you, or keep a history. If you only look now and then, you may not need Relay.</p></div>
-<div><h2>What leaves your machine</h2><p>Repository, job, step and runner names, labels, results and times. Your GitHub token stays on your machine. Relay never receives code, logs or secrets.</p></div></section>`,
+<div><h2>What leaves your machine</h2><p>Repository, workflow, branch, job, step and runner names, run numbers, labels, results and times. Your GitHub token stays on your machine. Relay never receives code, logs or secrets.</p></div></section>`,
   );
 
 export const signup = (ctx, v = {}, error) =>
@@ -345,9 +345,11 @@ const normal = (prefs, idle) => {
 };
 export const alerts = (
   ctx,
-  { open: all, past, channels, prefs, idle = [] },
+  { open: all, past, channels, prefs, idle = [], cover },
 ) => {
   const off = ctx.sub?.status === "ended",
+    // Repositories that were not read just now can hold a job that nobody has seen yet.
+    part = !off && cover && (cover.failed || cover.fresh < cover.total),
     open = off ? all : all.filter((i) => i.now),
     watching = off ? [] : all.filter((i) => !i.now);
   return layout(
@@ -358,8 +360,8 @@ export const alerts = (
         ? h`<span class="coral">Alerts are off.</span>`
         : open.length
           ? h`${count(open.length, "problem")} open. <span class="coral">${open.length === 1 ? "It needs" : "They need"} you.</span>`
-          : h`<span class="teal">Nothing needs you${watching.length > 0 && " now"}.</span>`
-    }</h1>${ctx.sub?.status === "ended" && open.length > 0 && h`<p class="lead">These were open when your plan ended. Relay is no longer checking them.</p>`}
+          : h`<span class="${part ? "gold" : "teal"}">${part ? "Nothing seen that needs you" : "Nothing needs you"}${watching.length > 0 && " now"}.</span>`
+    }</h1>${part && h`<p class="note">${cover.fresh} of ${count(cover.total, "repository", "repositories")} checked in the last 3 minutes. ${cover.failed ? "The last check was not complete, so something may be missing here." : inTurn(cover.fresh, cover.total)}</p>`}${ctx.sub?.status === "ended" && open.length > 0 && h`<p class="lead">These were open when your plan ended. Relay is no longer checking them.</p>`}
 ${!channels && h`<div class="card callout"><p><b>These alerts only show here.</b> Add ntfy, Discord, Slack or a webhook to hear about them when Relay is closed.</p><a class="button" href="/settings#alerts">Add a route</a></div>`}
 ${open.length ? rows(open, ctx.now) : !watching.length && h`<p class="lead">Relay opens an alert when no runner has a job’s labels, a needed runner or every runner is offline, a job stalls or waits too long, or the collector goes quiet.</p>`}
 ${watching.length > 0 && h`<h2 class="${open.length ? "sep" : ""}">Still watching</h2><p class="note">Nothing to do here now. Either no job is waiting on the cause, or it is fixed and Relay is making sure or waiting for the last jobs to start. If one gets in the way again, it returns to the top.</p>${rows(watching, ctx.now)}`}
@@ -368,6 +370,11 @@ ${normal(prefs, idle)}
     "/alerts",
   );
 };
+// The collector always reads repositories with active jobs and the ones pushed to last. The others wait their turn.
+export const inTurn = (fresh, total) =>
+  "The others are read in turn" +
+  (fresh ? ", each about every " + roughly((180000 * total) / fresh) : "") +
+  ", so a new job there can take that long to show.";
 const events = {
   worse: "“Getting worse”",
   opened: "Alert",
@@ -425,6 +432,9 @@ const usual = (ctx, i, s, prefs) => {
     .map(([, name]) => name);
   if (i.kind === "undispatched" && s.line && !i.resolved && idle.length)
     return h`<form class="card callout" method="post" action="/alerts/${i.id}/idle">${ctx.csrf}<p><b>${idle.length === 1 ? `Is ${idle[0]} meant to stay idle?` : `Are ${listed(idle)} meant to stay idle?`}</b> Say so if ${idle.length === 1 ? "it is" : "they are"} kept for other repositories. Relay still tells you if ${idle.length === 1 ? "it stops" : "they stop"} taking work ${idle.length === 1 ? "it has" : "they have"} done before, or if nothing else can run a job.</p><button class="quiet">Yes, that’s intended</button></form>`;
+  const kept = Object.values(s.reserved || {});
+  if (i.kind === "undispatched" && s.line && !i.resolved && kept.length)
+    return h`<form class="card callout" method="post" action="/alerts/${i.id}/idle">${ctx.csrf}<input type="hidden" name="again" value="1"><p><b>Does ${listed(kept)} still run work from ${listed([...new Set(s.wants.map((w) => w.repo))])}?</b> You keep ${kept.length === 1 ? "it" : "them"} for certain jobs, and Relay counted this work among them because ${kept.length === 1 ? "it has" : "they have"} run it before. If that has changed, Relay leaves it to your other runners.</p><button class="quiet">Not any more</button></form>`;
   const set = prefs.lines[s.source + ":" + s.pool];
   // Nobody means to wait for hours, so it is not offered then.
   if (i.kind !== "wait" || !s.pool || (!set && s.peak > 7200000)) return "";
@@ -435,7 +445,7 @@ const usual = (ctx, i, s, prefs) => {
         (Math.max(s.peak || 0, prefs.longWait * 60000) * 1.2) / 300000,
       ) * 5,
     );
-  return h`<form class="card callout" method="post" action="/alerts/${i.id}/normal">${ctx.csrf}<p><b>Is a wait like this normal for ${s.pool}?</b> ${set?.minutes ? h`Relay treats up to ${set.minutes} minutes as normal for it${set.by === "relay" ? ", learned from three alerts that cleared by themselves" : ""}.` : h`The general limit is ${prefs.longWait} minutes.`} Other labels keep theirs.</p><span class="pair"><label class="field short"><span>Fine up to (minutes)</span><input name="minutes" type="number" min="2" max="1440" required value="${set?.minutes || room}"></label><button class="quiet">Save as normal</button></span></form>`;
+  return h`<form class="card callout" method="post" action="/alerts/${i.id}/normal">${ctx.csrf}<p><b>Is a wait like this normal for ${s.pool}?</b> ${set?.minutes ? h`Relay treats up to ${set.minutes} minutes as normal for it${set.by === "relay" ? ", learned from alerts that cleared by themselves" : ""}.` : h`The general limit is ${prefs.longWait} minutes.`} Other labels keep theirs.${s.left?.length > 0 && !i.resolved && h` ${listed(s.left)} left this line within the last week, so the wait may be longer than it used to be.`}</p><span class="pair"><label class="field short"><span>Fine up to (minutes)</span><input name="minutes" type="number" min="2" max="1440" required value="${set?.minutes || room}"></label><button class="quiet">Save as normal</button></span></form>`;
 };
 export const incident = (
   ctx,

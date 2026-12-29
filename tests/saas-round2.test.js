@@ -528,7 +528,11 @@ test("a machine that kept calling during a lapse is not reported silent when the
   assert.equal((await send.acme([runner("tower", linux)])).status, 402);
   t.skip(5 * MIN);
   await user.post("/checkout", { card: "works" });
-  assert.match((await user.get("/alerts")).text, /Nothing needs you/);
+  // Nor is it an all-clear: the last reading is older than the lapse.
+  assert.match(
+    (await user.get("/alerts")).text,
+    /Nothing seen that needs you\..*0 of 1 repository checked/,
+  );
 });
 
 test("history is never erased without a week's warning, even if the server was off", async () => {
@@ -685,7 +689,7 @@ test("a database from the previous version opens with its history intact", async
     ALTER TABLE incidents DROP COLUMN idle; ALTER TABLE incidents DROP COLUMN repeats; ALTER TABLE incidents DROP COLUMN told;
     ALTER TABLE incidents DROP COLUMN outcome; ALTER TABLE incidents DROP COLUMN ending; ALTER TABLE deliveries DROP COLUMN held;
     ALTER TABLE users DROP COLUMN mailbox; ALTER TABLE users DROP COLUMN proven;
-    ALTER TABLE incidents DROP COLUMN outlook; ALTER TABLE runners DROP COLUMN ephemeral; ALTER TABLE runners DROP COLUMN kept; DROP TABLE covers; DROP INDEX incidents_bundle; ALTER TABLE incidents DROP COLUMN bundle;
+    ALTER TABLE incidents DROP COLUMN outlook; ALTER TABLE runners DROP COLUMN ephemeral; ALTER TABLE runners DROP COLUMN kept; ALTER TABLE jobs DROP COLUMN number; ALTER TABLE jobs DROP COLUMN workflow; ALTER TABLE jobs DROP COLUMN branch; DROP TABLE covers; DROP INDEX incidents_bundle; ALTER TABLE incidents DROP COLUMN bundle;
     ALTER TABLE deliveries DROP COLUMN tried; ALTER TABLE channels DROP COLUMN rest; PRAGMA user_version = 1`);
   db.close();
   t = await local({ path });

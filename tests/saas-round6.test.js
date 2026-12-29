@@ -531,17 +531,17 @@ const lines = (s) =>
   JSON.parse(s.relay.db.get("SELECT settings FROM workspaces").settings)
     .lines || {};
 
-test("three busy moments that clear by themselves teach Relay what is normal for that line, once, and it says so", async () => {
+test("busy moments that clear by themselves on more than one day teach Relay what is normal for that line, and it says so", async () => {
   const s = await scene("Ordinary", "acme");
   await s.play(2, "acme", solo(false));
-  for (let i = 0; i < 3; i++) await burst(s, 3);
-  assert.equal(s.said().length, 6, s.said().join("\n"));
+  for (let i = 0; i < 4; i++) await burst(s, 3);
+  assert.equal(s.said().length, 8, s.said().join("\n"));
   assert.match(
     last(s).text,
-    /gone over 15 minutes 3 times in a week and cleared by itself .*Relay treats up to 25 minutes as normal for Linux and X64/,
+    /gone over 15 minutes 4 times in a week and cleared by itself .*Relay treats up to 25 minutes as normal for Linux and X64/,
   );
   for (let i = 0; i < 4; i++) await burst(s, 3);
-  assert.equal(s.said().length, 6, "nothing more about what is normal");
+  assert.equal(s.said().length, 8, "nothing more about what is normal");
   assert.match(
     await s.page(),
     /Normal here, so not reported: waits of up to 25 minutes for linux \+ x64 \(learned\)/,
@@ -557,7 +557,7 @@ test("three busy moments that clear by themselves teach Relay what is normal for
   // Longer than that is still reported, under its own limit.
   const jobs = many(s, 2);
   await s.play(27, "acme", solo(), jobs);
-  assert.deepEqual(s.said().slice(6), [
+  assert.deepEqual(s.said().slice(8), [
     "opened: 2 jobs waiting over 25 minutes",
   ]);
   jobs.forEach((j) => finish(start(j, "solo", s.now()), s.now()));

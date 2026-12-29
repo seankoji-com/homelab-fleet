@@ -139,6 +139,12 @@ ALTER TABLE incidents ADD COLUMN outlook TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE runners ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE runners ADD COLUMN kept TEXT;
 `,
+  // How GitHub shows a run: its number, workflow and branch. Two pushes can hold jobs with the same names.
+  `
+ALTER TABLE jobs ADD COLUMN number INTEGER;
+ALTER TABLE jobs ADD COLUMN workflow TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN branch TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function open(path) {

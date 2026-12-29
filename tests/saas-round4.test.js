@@ -688,7 +688,7 @@ test("an alert that an older Relay dropped at night is announced after the upgra
   const db = new DatabaseSync(path);
   db.exec(`UPDATE deliveries SET delivered = NULL, attempts = 0, held = 1, error = 'Over before quiet hours ended' WHERE body LIKE '%tpu%';
     UPDATE incidents SET told = '["undispatched"]', key = 'undispatched:acme' WHERE kind = 'undispatched';
-    ALTER TABLE incidents DROP COLUMN outlook; ALTER TABLE runners DROP COLUMN ephemeral; ALTER TABLE runners DROP COLUMN kept; DROP TABLE covers; DROP INDEX incidents_bundle; ALTER TABLE incidents DROP COLUMN bundle;
+    ALTER TABLE incidents DROP COLUMN outlook; ALTER TABLE runners DROP COLUMN ephemeral; ALTER TABLE runners DROP COLUMN kept; ALTER TABLE jobs DROP COLUMN number; ALTER TABLE jobs DROP COLUMN workflow; ALTER TABLE jobs DROP COLUMN branch; DROP TABLE covers; DROP INDEX incidents_bundle; ALTER TABLE incidents DROP COLUMN bundle;
     ALTER TABLE deliveries DROP COLUMN tried; ALTER TABLE channels DROP COLUMN rest; PRAGMA user_version = 3`);
   db.close();
   const t = await local({ path }),

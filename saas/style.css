@@ -71,6 +71,8 @@ input[type="checkbox"] { width: 24px; height: 24px; }
 .check { display: flex; gap: 9px; align-items: center; min-height: 40px; }
 .week { display: flex; flex-wrap: wrap; gap: 2px 18px; }
 input[type="time"] { color-scheme: dark; }
+/* The clock button inside is a stop of its own, and the browser gives it no ring that shows. */
+input[type="time"]:focus-within { outline: 2px solid #ffd79f; outline-offset: 2px; border-radius: 6px; }
 .inline { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin: 10px 0; }
 .inline .field { margin: 0; flex: 1 1 210px; }
 .inline .field:has(select) { flex: 0 1 190px; }

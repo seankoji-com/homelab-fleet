@@ -1,5 +1,5 @@
 // Drives every household flow in a real browser: real server, real collector, synthetic GitHub.
-// Usage: npm run saas:ui -- OUTPUT_DIR [new|rack|house|trust|normal]
+// Usage: npm run saas:ui -- OUTPUT_DIR [new|rack|house|trust|normal|cause]
 // Set RELAY_PLAYWRIGHT and RELAY_CHROMIUM if Playwright is installed somewhere else.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -21,7 +21,7 @@ import {
 } from "./saas-kit.mjs";
 
 const out = resolve(process.argv[2] || ".saas/ui"),
-  parts = ["new", "rack", "house", "trust", "normal"],
+  parts = ["new", "rack", "house", "trust", "normal", "cause"],
   part = process.argv[3];
 // Each part has its own server, clock and browser, so they run side by side.
 if (!part) {
@@ -1518,6 +1518,285 @@ if (part === "house") {
       news.some((x) => title.test(x)),
       title + " in " + news,
     );
+}
+
+if (part === "cause") {
+  // The precise cause: which run, which machine, how much was looked at, and what a runner is still kept for.
+  ahead = 0;
+  const words = async (p, where = "main") =>
+      (await p.locator(where).innerText()).replace(/\s+/g, " "),
+    arc = [...linux, "arc"],
+    named = (name, labels = linux, x = {}) => ({
+      name,
+      repo: "",
+      labels,
+      status: "online",
+      busy: false,
+      ...x,
+    }),
+    on = (j, runner) =>
+      Object.assign(j, { status: "in_progress", runner, start: now() }),
+    off = (j) =>
+      Object.assign(j, { status: "completed", result: "success", end: now() }),
+    off2 = { status: "offline" };
+  // Each state is a household of its own, seen at both widths.
+  async function home(name) {
+    const user = await plain(base).join(name),
+      source = name.toLowerCase().replace(/\W/g, "");
+    await user.post("/recovery", { tail: user.recovery.slice(-4) });
+    await user.post("/channels", { kind: "json", url: box.url + "/" + source });
+    const { token } = await api(base, "pair", {
+      code: await user.code(source),
+      source,
+      machine: "closet",
+    });
+    return {
+      user,
+      job: (n, labels = linux, x = {}, repo = "app") => ({
+        ...job("x", n, labels, x),
+        repo: source + "/" + repo,
+      }),
+      async send(minutes, runners, jobs = [], by = 1, coverage = cover) {
+        for (let i = 0; i < minutes; i += by) {
+          ahead += by * MIN;
+          const r = await api(
+            base,
+            "observe",
+            reading(runners, jobs, coverage),
+            token,
+          );
+          assert.equal(r.status, 200, JSON.stringify(r));
+          await relay.tick();
+        }
+      },
+      async see(look) {
+        for (const width of widths) {
+          const p = await visit(width);
+          await p.goto(base + "/signin");
+          await p.getByLabel("Email").fill(user.email);
+          await p.getByLabel("Password").fill(password);
+          await p.keyboard.press("Enter");
+          await p.locator("#summary h1").waitFor();
+          await look(p, width);
+          await p.context().close();
+        }
+      },
+    };
+  }
+
+  // More repositories than one round reads. Nothing was seen, which is not the same as nothing waiting.
+  const wide = await home("Wide House"),
+    some = { ...cover, fresh: 125, total: 200 };
+  await wide.send(6, [named("tower"), named("nuc")], [], 2, some);
+  await wide.see(async (p, width) => {
+    const text = await words(p, "#view");
+    assert.match(text, /None seen waiting\. 125 of 200 repositories checked\./);
+    assert.doesNotMatch(text, /Keeping up|Nothing waiting|No job is waiting/);
+    assert.match(
+      text,
+      /The others are read in turn, each about every 5 minutes, so a new job there can take that long to show/,
+    );
+    assert.match(
+      text,
+      /None seen in the 125 repositories just checked\. The other 75 are read in turn/,
+    );
+    assert.match(text, /Busy 0% of its \dm \d+s online in the last day/);
+    assert.doesNotMatch(text, /% of the last day/);
+    note(width, "ROTATING:", await words(p, "#summary"));
+    await p.shot("90-part-checked");
+    await p.goto(base + "/alerts");
+    assert.match(await words(p), /Nothing seen that needs you\. 125 of 200/);
+    assert.equal(text.match(/125 of 200/g).length, 2, "headline and status");
+    await p.shot("91-part-checked-alerts");
+  });
+
+  // Two pushes with the same job names. One collector sends run numbers and an older one does not.
+  const twin = await home("Twin House"),
+    legs = [
+      [481, "main"],
+      [482, "fix/login-form"],
+    ].flatMap(([number, branch], n) =>
+      ["build", "test (20)", "test (22)"].map((name) =>
+        twin.job(name, linux, {
+          created: now() - (2 - n) * 1000,
+          run: 9000000000 + number,
+          number,
+          branch,
+          workflow: "CI",
+        }),
+      ),
+    );
+  on(legs[0], "tower");
+  await twin.send(12, [named("tower", linux, { busy: true })], legs, 2);
+  await twin.see(async (p, width) => {
+    const rows = (await p.locator("#queue .row").allInnerTexts()).map((x) =>
+      x.replace(/\s+/g, " "),
+    );
+    assert.ok(
+      rows.some((x) => /test \(20\).*twinhouse\/app #481 on main/.test(x)),
+    );
+    assert.ok(
+      rows.some((x) =>
+        /test \(20\).*twinhouse\/app #482 on fix\/login-form/.test(x),
+      ),
+    );
+    note(width, "TWINS:", rows.join(" || "));
+    await p.locator("#filter").fill("#482");
+    assert.equal(await p.locator("#queue .row").count(), 3);
+    await p.locator("#queue .row", { hasText: "test (20)" }).focus();
+    await p.keyboard.press("Enter");
+    assert.match(
+      await words(p, "#detail"),
+      /Run #482 of CI, branch fix\/login-form/,
+    );
+    await p.shot("92-same-names");
+  });
+  const older = await home("Older House"),
+    plainLegs = [1, 2].map((n) =>
+      older.job("test (20)", linux, { run: 9000000100 + n }),
+    );
+  await older.send(5, [named("tower", linux, { busy: true })], plainLegs);
+  await older.see(async (p) => {
+    const text = await words(p, "#queue");
+    assert.match(text, /run …0101/);
+    assert.match(text, /run …0102/);
+    await p.locator("#queue .row").first().click();
+    assert.match(await words(p, "#detail"), /Run 9000000101/);
+    await p.shot("93-same-names-older-collector", false);
+  });
+
+  // One old trial of a one-job runner, and then the ordinary machine goes off.
+  const tried = await home("Tried House"),
+    trial = tried.job("Build"),
+    mini = named("mac-mini", mac);
+  on(trial, "box-0");
+  await tried.send(
+    4,
+    [
+      named("tower"),
+      mini,
+      named("box-0", linux, { busy: true, ephemeral: true }),
+    ],
+    [trial],
+  );
+  off(trial);
+  await tried.send(4, [named("tower"), mini], [trial]);
+  ahead += DAY;
+  await tried.send(2, [named("tower"), mini]);
+  await tried.send(
+    12,
+    [named("tower", linux, off2), mini],
+    [tried.job("Deploy")],
+    2,
+  );
+  await tried.see(async (p, width) => {
+    const text = await words(p, "#view");
+    assert.match(text, /tower is offline and is the only match/);
+    assert.doesNotMatch(text, /creates them|created when a job/);
+    note(width, "TRIED ONCE:", text.slice(0, 260));
+    await p.shot("94-old-trial", false);
+  });
+
+  // Created runners at their maximum. Queueing for a place is not start time.
+  const full = await home("Full House");
+  for (let n = 0; n < 4; n++) {
+    const j = full.job("Build", arc);
+    await full.send(2, [named("tower")], [j]);
+    on(j, "arc-" + n);
+    const pods = [named("arc-" + n, arc, { busy: true, ephemeral: true })];
+    await full.send(3, [named("tower"), ...pods], [j]);
+    off(j);
+    await full.send(2, [named("tower")], [j]);
+  }
+  const shards = [1, 2, 3, 4].map((n) => full.job("Shard " + n, arc));
+  await full.send(1, [named("tower")], shards);
+  on(shards[0], "arc-8");
+  on(shards[1], "arc-9");
+  await full.send(
+    5,
+    [
+      named("tower"),
+      ...["arc-8", "arc-9"].map((n) =>
+        named(n, arc, { busy: true, ephemeral: true }),
+      ),
+    ],
+    shards,
+  );
+  await full.see(async (p, width) => {
+    const text = await words(p, "#view");
+    assert.match(text, /arc-8 and arc-9 are busy, and no new one has started/);
+    assert.match(text, /usually start within [23] minutes\./);
+    assert.match(text, /not seen more than 2 at once/);
+    assert.doesNotMatch(text, /Waiting for a runner to be created/);
+    note(width, "AT MAXIMUM:", await words(p, "#actions"));
+    await p.shot("95-at-maximum", false);
+  });
+
+  // Two runners shared the work until one was removed. The wait is the price of that.
+  const less = await home("Less House"),
+    two = [named("one", linux, { busy: true }), named("two")];
+  await less.send(72, two, [], 4);
+  const line = [1, 2, 3].map((n) => less.job("Shard " + n));
+  on(line[0], "one");
+  await less.send(18, two.slice(0, 1), line, 2);
+  await less.see(async (p, width) => {
+    assert.match(
+      await words(p, "#actions"),
+      /two \(removed from GitHub .* ago\) could run this too until then\. Register two again/,
+    );
+    await p.shot("96-runner-left", false);
+    await p.goto(base + "/alerts");
+    await p.locator("a.incident", { hasText: "waiting over" }).click();
+    const text = await words(p);
+    assert.match(text, /two left this line within the last week/);
+    note(width, "RUNNER LEFT:", text.slice(0, 700));
+    await p.shot("97-runner-left-alert");
+  });
+
+  // A runner kept idle for certain work, which it now passes over.
+  const kept = await home("Kept House"),
+    pair = (busy) => [named("tower", linux, { busy }), named("vault")],
+    ship = kept.job("Ship", linux, {}, "release");
+  on(ship, "vault");
+  await kept.send(2, pair(false), [ship]);
+  off(ship);
+  await kept.send(2, pair(false), [ship]);
+  await kept.user.post("/runners/idle", {
+    key: JSON.stringify(["kepthouse", "", "vault"]),
+    on: "1",
+  });
+  const again = kept.job("Ship", linux, {}, "release");
+  await kept.send(17, pair(true), [again]);
+  await kept.see(async (p, width) => {
+    if (width === 1440) {
+      const card = await words(p, "#actions");
+      assert.match(card, /and it has run work from kepthouse\/release before/);
+      assert.doesNotMatch(card, /nothing else can run|meant to stay idle/);
+      await p.shot("98-kept-for-this", false);
+      await p.goto(base + "/alerts");
+      await p.locator("a.incident", { hasText: "vault is idle" }).click();
+      const text = await words(p);
+      assert.match(text, /Does vault still run work from kepthouse\/release\?/);
+      assert.doesNotMatch(text, /Is vault meant to stay idle/);
+      note(width, "KEPT FOR THIS:", text.slice(0, 900));
+      await p.shot("99-kept-for-this-alert");
+      return;
+    }
+    // One tap on the queue, by keyboard. The card is then about the busy runner.
+    await p.shot("98-kept-for-this", false);
+    await p
+      .getByRole("button", { name: "No longer meant to run kepthouse/release" })
+      .focus();
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(
+      () => !document.querySelector("#actions [data-idle]"),
+    );
+    assert.match(
+      await words(p, "#actions"),
+      /tower is busy .*vault has the labels too, but you keep it for other work/,
+    );
+    await p.shot("99-let-off", false);
+  });
 }
 
 assert.deepEqual(errors, []);

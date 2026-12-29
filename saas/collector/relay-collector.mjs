@@ -2,7 +2,8 @@
 // Relay collector. One file, no dependencies, Node 22 or later.
 //
 // What it does: reads GitHub Actions runs, jobs and runners with your token, using GET requests only,
-// and sends job names, repositories, labels, runner names, step names, results and times to Relay.
+// and sends job names, repositories, workflow and branch names, run numbers, labels, runner names, step names, results
+// and times to Relay.
 // What it never sends: your GitHub token, code, logs, secrets or workflow files.
 import {
   closeSync,
@@ -164,7 +165,7 @@ const clean = (s, max) =>
   String(s ?? "")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
     .slice(0, max);
-export function fromJob(repo, j, now) {
+export function fromJob(repo, j, now, run) {
   const running = j.status === "in_progress",
     done = j.status === "completed";
   return {
@@ -172,6 +173,10 @@ export function fromJob(repo, j, now) {
     repo,
     name: clean(j.name, 300),
     run: j.run_id,
+    // How GitHub names the run, so that two pushes with the same job names can be told apart.
+    number: run?.run_number ?? null,
+    workflow: clean(run?.name || j.workflow_name, 200),
+    branch: clean(run?.head_branch || j.head_branch, 255),
     labels: (j.labels || []).slice(0, 50).map((l) => clean(l, 256)),
     runner: clean(j.runner_name, 200),
     host: j.runner_id || null,
@@ -327,7 +332,7 @@ async function scan(g, state, repo, now) {
       }
     const run = latest.get(id);
     for (const raw of jobs) {
-      const j = fromJob(repo, raw, Date.now());
+      const j = fromJob(repo, raw, Date.now(), run);
       if (!j.created || j.result === "skipped" || !ours(state, j.labels))
         continue;
       if (run?.status === "completed" && active(j)) {

@@ -1022,7 +1022,14 @@ test("silence settles nothing: an alert that looked fixed stays that way until t
           coverage: { fresh: 1, total: 2, errors: 1, pending: 0, backfill: 0 },
         });
       await r.send.club(mini);
-      assert.match(await r.page(), /Nothing needs you now/, how + " " + i);
+      // Until the last full reading is too old to speak for everything.
+      assert.match(
+        await r.page(),
+        how === "partial" || i > 2
+          ? /Nothing seen that needs you now/
+          : /Nothing (seen that )?needs you now/,
+        how + " " + i,
+      );
     }
     assert.match(await page(r, id), /There is no fresh reading of this/, how);
   }
