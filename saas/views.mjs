@@ -140,7 +140,7 @@ export const landing = (ctx) =>
 <figure class="art"><div class="fleet"><canvas data-machine="tower-glass" data-state="busy"></canvas><canvas data-machine="laptop-13" data-state="idle"></canvas><canvas data-machine="mini" data-state="offline" data-waiting="3"></canvas></div>
 <div class="sample"><small>Example alert</small><b>garage-mini is offline and is the only match</b><p>3 jobs waiting, oldest 18m 4s. Only garage-mini can run <code>gpu</code>.</p><p class="teal">Wake the machine, then run <code>sudo ./svc.sh start</code></p></div></figure></section>
 <section class="three"><div><h2>One reason per job</h2><p>A label nobody has, a machine that is asleep, a busy pool, or GitHub holding the job back. Each one needs a different fix, so Relay says which it is.</p></div>
-<div><h2>Alerts you can believe</h2><p>One alert per problem, however many pushes or repositories hit it. “Recovered” means Relay saw it fixed. A cancelled job or a removed runner is reported as exactly that. Send alerts to ntfy, Discord, Slack or your own webhook, and set quiet hours for machines that sleep.</p></div>
+<div><h2>Alerts you can believe</h2><p>One alert per problem, however many pushes or repositories hit it, and another word if the queue really gets worse. “Recovered” means Relay saw it fixed. A cancelled job or a removed runner is reported as exactly that. Send alerts to ntfy, Discord, Slack or your own webhook, and set quiet hours for machines that sleep.</p></div>
 <div><h2>History you can act on</h2><p>See which labels cost the most waiting, how long each machine was down, which jobs never ran, and what changed after you added a runner. History goes back 90 days.</p></div></section>
 <section class="split"><div><h2>Why not GitHub’s runner page?</h2><p>It is free and shows which runners are online now. It does not say why a job is waiting, message you, or keep a history. If you only look now and then, you may not need Relay.</p></div>
 <div><h2>What leaves your machine</h2><p>Repository, job, step and runner names, labels, results and times. Your GitHub token stays on your machine. Relay never receives code, logs or secrets.</p></div></section>`,
@@ -320,7 +320,33 @@ const rows = (list, now) => {
       : line(g[0], now),
   )}</ul>`;
 };
-export const alerts = (ctx, { open: all, past, channels }) => {
+// A line as people see it: the labels, and the account only where it helps.
+export const lineName = (key, several) => {
+  const n = key.indexOf(":");
+  return key.slice(n + 1) + (several ? " (" + key.slice(0, n) + ")" : "");
+};
+const accounts = (prefs) =>
+  new Set(Object.keys(prefs.lines).map((k) => k.split(":")[0])).size > 1;
+// What has been set aside as normal, shown where somebody would ask why there was no alert.
+const normal = (prefs, idle) => {
+  const lines = Object.entries(prefs.lines).filter(([, x]) => x.minutes);
+  return (
+    (lines.length > 0 || idle.length > 0) &&
+    h`<p class="note">Normal here, so not reported: ${[
+      ...lines.map(
+        ([k, x]) =>
+          h`waits of up to ${x.minutes} minutes for <b>${lineName(k, accounts(prefs))}</b>${x.by === "relay" && " (learned)"}`,
+      ),
+      ...idle.map((name) => h`<b>${name}</b> sitting idle`),
+    ].map(
+      (x, i, all) => h`${i > 0 && (i === all.length - 1 ? " and " : ", ")}${x}`,
+    )}. <a href="/settings#${lines.length ? "normal" : "runners"}">Change</a></p>`
+  );
+};
+export const alerts = (
+  ctx,
+  { open: all, past, channels, prefs, idle = [] },
+) => {
   const off = ctx.sub?.status === "ended",
     open = off ? all : all.filter((i) => i.now),
     watching = off ? [] : all.filter((i) => !i.now);
@@ -337,11 +363,13 @@ export const alerts = (ctx, { open: all, past, channels }) => {
 ${!channels && h`<div class="card callout"><p><b>These alerts only show here.</b> Add ntfy, Discord, Slack or a webhook to hear about them when Relay is closed.</p><a class="button" href="/settings#alerts">Add a route</a></div>`}
 ${open.length ? rows(open, ctx.now) : !watching.length && h`<p class="lead">Relay opens an alert when no runner has a job’s labels, a needed runner or every runner is offline, a job stalls or waits too long, or the collector goes quiet.</p>`}
 ${watching.length > 0 && h`<h2 class="${open.length ? "sep" : ""}">Still watching</h2><p class="note">Nothing to do here now. Either no job is waiting on the cause, or it is fixed and Relay is making sure or waiting for the last jobs to start. If one gets in the way again, it returns to the top.</p>${rows(watching, ctx.now)}`}
+${normal(prefs, idle)}
 <h2 class="sep">Last 30 days</h2>${past.length ? rows(past, ctx.now) : h`<p class="note">No past alerts.</p>`}`,
     "/alerts",
   );
 };
 const events = {
+  worse: "“Getting worse”",
   opened: "Alert",
   resolved: "Recovery",
   reminder: "Reminder",
@@ -390,7 +418,33 @@ const outlook = (ctx, i, deliveries, routes) => {
       : h`<p>You have no alert route, so this shows only here. <a href="/settings#alerts">Add a route</a></p>`
   }`;
 };
-export const incident = (ctx, i, deliveries, related = [], routes = []) => {
+// Two answers that stop the next alert like this one, not only this one.
+const usual = (ctx, i, s, prefs) => {
+  const idle = Object.entries(s.deaf || {})
+    .filter(([key]) => key.split("|").length === 2)
+    .map(([, name]) => name);
+  if (i.kind === "undispatched" && s.line && !i.resolved && idle.length)
+    return h`<form class="card callout" method="post" action="/alerts/${i.id}/idle">${ctx.csrf}<p><b>${idle.length === 1 ? `Is ${idle[0]} meant to stay idle?` : `Are ${listed(idle)} meant to stay idle?`}</b> Say so if ${idle.length === 1 ? "it is" : "they are"} kept for other repositories. Relay still tells you if ${idle.length === 1 ? "it stops" : "they stop"} taking work ${idle.length === 1 ? "it has" : "they have"} done before, or if nothing else can run a job.</p><button class="quiet">Yes, that’s intended</button></form>`;
+  const set = prefs.lines[s.source + ":" + s.pool];
+  // Nobody means to wait for hours, so it is not offered then.
+  if (i.kind !== "wait" || !s.pool || (!set && s.peak > 7200000)) return "";
+  const // Room above the longest wait of this alert, in steps of five minutes.
+    room = Math.min(
+      1440,
+      Math.ceil(
+        (Math.max(s.peak || 0, prefs.longWait * 60000) * 1.2) / 300000,
+      ) * 5,
+    );
+  return h`<form class="card callout" method="post" action="/alerts/${i.id}/normal">${ctx.csrf}<p><b>Is a wait like this normal for ${s.pool}?</b> ${set?.minutes ? h`Relay treats up to ${set.minutes} minutes as normal for it${set.by === "relay" ? ", learned from three alerts that cleared by themselves" : ""}.` : h`The general limit is ${prefs.longWait} minutes.`} Other labels keep theirs.</p><span class="pair"><label class="field short"><span>Fine up to (minutes)</span><input name="minutes" type="number" min="2" max="1440" required value="${set?.minutes || room}"></label><button class="quiet">Save as normal</button></span></form>`;
+};
+export const incident = (
+  ctx,
+  i,
+  deliveries,
+  related = [],
+  routes = [],
+  prefs = { lines: {} },
+) => {
   const s = JSON.parse(i.subject),
     inLine = i.kind === "line" && !i.resolved && !i.idle && !i.clearing,
     // In the order things happened, which is not the order they were saved in.
@@ -433,8 +487,9 @@ ${!i.resolved && s.habit > 0 && h`<div class="card callout"><p><b>Is this machin
 ${s.job && !i.resolved && !i.idle && h`<p><a href="/#job-${s.job}">Show ${s.name || "the job"} in the queue</a></p>`}</div>
 ${related.length > 0 && h`<h2>Came up at the same time</h2><p class="note">Relay can’t see whether they share a cause, so each keeps its own alert.</p><ul class="list">${related.map((r) => line(r, ctx.now))}</ul>`}
 ${outlook(ctx, i, deliveries, routes)}
+${usual(ctx, i, s, prefs)}
 <h2>Timeline</h2><ul class="timeline">${steps.map(([t, what]) => h`<li>${when(t)} ${what}</li>`)}</ul>
-${!i.resolved && h`<form method="post" action="/alerts/${i.id}/${i.muted ? "unmute" : "mute"}">${ctx.csrf}<button class="quiet">${i.muted ? "Unmute" : "Mute this alert"}</button> <span class="note">${i.muted ? "You won’t get reminders or updates, unless the cause changes." : "Stops daily reminders and updates for this problem. Relay still tells you if the cause changes."}</span></form>`}`,
+${!i.resolved && h`<form method="post" action="/alerts/${i.id}/${i.muted ? "unmute" : "mute"}">${ctx.csrf}<button class="quiet">${i.muted ? "Unmute" : "Mute this alert"}</button> <span class="note">${i.muted ? "No reminders or updates, and no word if it gets worse, unless the cause changes." : "Stops reminders and updates for this alert, even if it gets worse. Relay still tells you if the cause changes. The next alert like it is not muted."}</span></form>`}`,
     "/alerts",
   );
 };
@@ -456,7 +511,7 @@ export const settings = (
     ctx,
     "Settings",
     h`<h1>Settings</h1>
-<nav class="jump" aria-label="On this page"><a href="#collectors">Collectors</a><a href="#alerts">Alerts</a><a href="#quiet">Quiet hours</a>${runners.length > 0 && h`<a href="#runners">Pictures</a>`}<a href="#plan">Plan</a><a href="#account">Account</a></nav>
+<nav class="jump" aria-label="On this page"><a href="#collectors">Collectors</a><a href="#alerts">Alerts</a><a href="#quiet">Quiet hours</a>${runners.length > 0 && h`<a href="#runners">Runners</a>`}<a href="#plan">Plan</a><a href="#account">Account</a></nav>
 <section id="collectors" class="card"><div class="head"><h2>Collectors</h2><a class="quiet" href="/connect">Connect a machine</a></div>
 ${
   collectors.length
@@ -488,14 +543,15 @@ ${field("Job waiting longer than (minutes)", "longWait", 'type="number" min="2" 
 ${field("Job running longer than, before there is history (minutes)", "stall", 'type="number" min="10" max="7200" required value="' + prefs.stall + '"', "With 20 past runs, Relay uses the job’s own usual time.")}
 ${field("Collector quiet longer than (minutes)", "silence", 'type="number" min="5" max="1440" required value="' + prefs.silence + '"')}
 <fieldset><legend>Runner offline</legend><label><input type="radio" name="offline" value="blocking" ${prefs.offline === "blocking" ? raw("checked") : ""}> Only when a job needs it</label><label><input type="radio" name="offline" value="all" ${prefs.offline === "all" ? raw("checked") : ""}> Also when every runner has been offline for 10 minutes</label><label><input type="radio" name="offline" value="any" ${prefs.offline === "any" ? raw("checked") : ""}> Any runner, after 10 minutes</label></fieldset>
-<button class="quiet">Save rules</button></form><p class="note">A label no runner has, or a needed runner that is offline, always alerts. Relay also uses these routes to warn you before your plan stops.</p></section>
+<button class="quiet">Save rules</button></form><p class="note">A label no runner has, or a needed runner that is offline, always alerts. Relay also uses these routes to warn you before your plan stops.</p>
+${Object.keys(prefs.lines).length > 0 && lines(ctx, prefs)}</section>
 ${quiet(ctx, prefs)}
 ${
   runners.length > 0 &&
-  h`<section id="runners" class="card"><h2>Runner pictures</h2><p>Pick the picture closest to each machine. This only changes how it looks.</p><form method="post" action="/runners">${ctx.csrf}<ul class="rows">${runners.map(
+  h`<section id="runners" class="card"><h2>Runners</h2><p>The picture only changes how a machine looks. Tick “meant to stay idle” for one you keep for certain repositories, so that Relay does not expect it to take other work.</p><form method="post" action="/runners">${ctx.csrf}<input type="hidden" name="idle" value="1"><ul class="rows">${runners.map(
     (r, i) =>
-      h`<li><label class="field across"><span><b>${r.name}</b>${r.repo && h`<small>${r.repo}</small>`}</span><select name="m${i}">${models.map(([k, v]) => h`<option value="${k}" ${k === r.model ? raw("selected") : ""}>${v}</option>`)}</select></label><input type="hidden" name="k${i}" value="${JSON.stringify([r.source, r.repo, r.name])}"></li>`,
-  )}</ul><button class="quiet">Save pictures</button></form></section>`
+      h`<li><label class="field across"><span><b>${r.name}</b>${r.repo && h`<small>${r.repo}</small>`}</span><select name="m${i}">${models.map(([k, v]) => h`<option value="${k}" ${k === r.model ? raw("selected") : ""}>${v}</option>`)}</select></label>${!r.repo && h`<label class="check"><input type="checkbox" name="i${i}" value="1" aria-label="Meant to stay idle: ${r.name}" ${r.kept ? raw("checked") : ""}> Meant to stay idle</label>`}<input type="hidden" name="k${i}" value="${JSON.stringify([r.source, r.repo, r.name])}"></li>`,
+  )}</ul><button class="quiet">Save runners</button></form></section>`
 }
 <section id="plan" class="card"><div class="head"><h2>Plan</h2><a class="quiet" href="/plan">Manage plan</a></div><p>${summary(sub, ctx.billingNow)}</p></section>
 <section id="account" class="card"><h2>Account</h2><p>Signed in as ${users}.</p>
@@ -508,6 +564,13 @@ ${ctx.mail && mailbox(ctx, pending)}
     "/settings",
   );
 
+const lines = (ctx, prefs) =>
+  h`<h3 id="normal">Normal waits</h3><p class="note">These lines have a limit of their own. Leave one empty to use the general limit.</p><form method="post" action="/lines" class="rules">${ctx.csrf}<ul class="rows">${Object.entries(
+    prefs.lines,
+  ).map(
+    ([key, x], i) =>
+      h`<li><label class="field across"><span><b>${lineName(key, accounts(prefs))}</b><small>${x.by === "relay" ? "Learned" : "Set by you"} ${when(x.at, true)}</small></span><input name="v${i}" type="number" min="2" max="1440" value="${x.minutes ?? ""}" placeholder="${prefs.longWait}" aria-label="Minutes for ${lineName(key, accounts(prefs))}"></label><input type="hidden" name="l${i}" value="${key}"></li>`,
+  )}</ul><button class="quiet">Save normal waits</button></form>`;
 const zones = ["UTC", ...Intl.supportedValuesOf("timeZone")];
 const weekdays = [
   [1, "Mon"],

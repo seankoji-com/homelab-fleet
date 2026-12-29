@@ -289,23 +289,23 @@ test("one idle runner that takes nothing is one alert, however many jobs and rep
     const s = await scene("Deaf " + repos, "acme"),
       state = await pool(s, 240, repos, {});
     assert.deepEqual(
-      s.said().map((x) => x.replace(/\d+ jobs? w/, "N w")),
-      [
-        "opened: deaf is idle but has not taken this job",
-        "opened: N waiting over 15 minutes",
-      ],
+      s.said().map((x) => x.replace(/\d+ jobs?/, "N jobs")),
+      ["opened: deaf is idle but has not taken N jobs"],
     );
-    assert.match(last(s).text, /one and two are both busy, and deaf is not/);
-    assert.match(last(s).text, /Get deaf taking jobs again before you add/);
-    assert.doesNotMatch(last(s).text, /Wait, or add another runner/);
+    // The long line beside it is the same problem, with one set of instructions.
+    assert.match(last(s).text, /one and two can still take it when free/);
+    assert.match(
+      last(s).text,
+      /On deaf, check that its service is still listening .*If it is, check in GitHub that its runner group allows acme\/r/,
+    );
+    assert.doesNotMatch(last(s).text, /another runner/);
     const kinds = s.open().map((i) => i.kind);
-    assert.deepEqual(kinds.sort(), ["undispatched", "wait"], "both in view");
-    // It takes one at last, and then the line drains. That is when it is over, once each.
+    assert.deepEqual(kinds, ["undispatched"]);
+    // It takes one at last, and then the line drains. That is when it is over.
     const n = s.said().length;
     await pool(s, 200, repos, { ...state, deaf: false });
     const after = s.said().slice(n);
-    assert.equal(after.length, 2, after.join("\n"));
-    assert.ok(after.every((x) => /^resolved: Recovered: /.test(x)));
+    assert.equal(after.length, 1, after.join("\n"));
     assert.match(
       after.at(-1),
       /Jobs for Linux and X64 are starting in good time again/,
@@ -346,7 +346,10 @@ test("a held-back job that starts elsewhere does not clear the runner that passe
     j = job("acme/app", "Build", linux, s.now());
   await s.play(5, "acme", fleet(true));
   j.created = s.now();
-  await s.play(5, "acme", fleet(true), [j]);
+  // The other runner works, so the job is only in line until it has waited too long.
+  await s.play(14, "acme", fleet(true), [j]);
+  assert.deepEqual(s.said(), []);
+  await s.play(3, "acme", fleet(true), [j]);
   assert.deepEqual(s.said(), [
     "opened: deaf is idle but has not taken this job",
   ]);
@@ -370,7 +373,7 @@ test("a held-back job that starts elsewhere does not clear the runner that passe
     b = job("birch/app", "Build", linux, r.now());
   await r.play(5, "birch", fleet(true));
   b.created = r.now();
-  await r.play(5, "birch", fleet(true), [b]);
+  await r.play(17, "birch", fleet(true), [b]);
   start(b, "one", r.now());
   await r.play(2, "birch", fleet(true).slice(1), [b]);
   assert.deepEqual(r.said().slice(1), ["ended: deaf is no longer registered"]);
@@ -385,7 +388,7 @@ test("a promise already made comes before the spacing of messages about a wide h
     j = job("acme/app", "Build", linux, s.now() + 5 * MIN),
     late = job("acme/web", "Docs", linux, s.now() + 5 * MIN);
   await s.play(5, "acme", fleet());
-  await s.play(5, "acme", fleet(), [j]);
+  await s.play(17, "acme", fleet(), [j]);
   // It takes a job at last, but not the held one, so from here on the repository is what it refuses.
   const other = start(job("acme/lib", "Lib", linux, s.now()), "deaf", s.now());
   await s.play(1, "acme", fleet(true), [j, other]);
@@ -425,7 +428,7 @@ test("work done before a runner stopped taking jobs does not count as proof that
     s
       .said()
       .slice(-2)
-      .some((x) => /deaf is idle but has not taken this job$/.test(x)),
+      .some((x) => /deaf is idle but has not taken 3 jobs$/.test(x)),
     s.said().join("; "),
   );
   // The oldest job starts elsewhere, so other repositories are next in line for it. That is the same problem.
@@ -437,7 +440,8 @@ test("work done before a runner stopped taking jobs does not count as proof that
     s
       .said()
       .slice(n)
-      .filter((x) => /deaf/.test(x)),
+      // That the oldest has waited an hour is said, but not as another problem.
+      .filter((x) => /deaf/.test(x) && !/^worse: /.test(x)),
     [],
   );
 });
@@ -451,7 +455,7 @@ test("another machine’s trouble never takes over an alert, and one that comes 
     j = job("acme/app", "Build", linux, s.now());
   await s.play(5, "acme", fleet("online"));
   j.created = s.now();
-  await s.play(5, "acme", fleet("online"), [j]);
+  await s.play(17, "acme", fleet("online"), [j]);
   // The job starts on the other runner, which then goes offline with it.
   start(j, "one", s.now());
   await s.play(4, "acme", fleet("offline", false), [j]);
@@ -475,18 +479,13 @@ test("another machine’s trouble never takes over an alert, and one that comes 
     ];
   await t.play(5, "cedar", pair("online"));
   const wait = [1, 2].map((n) => job("cedar/app", "Job " + n, linux, t.now()));
-  await t.play(13, "cedar", pair("online"), wait);
+  await t.play(17, "cedar", pair("online"), wait);
   await t.play(5, "cedar", pair("offline"), wait);
-  assert.match(
-    await page(t, t.open().find((i) => i.kind === "undispatched").id),
-    /No job is waiting on this now, but Relay has not seen it fixed/,
-  );
+  // While it is away only the long line is left, and that has been said.
+  assert.match(await page(t), /2 jobs waiting over 15 minutes .*also matches/);
   await t.play(9, "cedar", pair("online"), wait);
-  assert.deepEqual(t.said(), [
-    "opened: deaf is idle but has not taken this job",
-    "opened: 2 jobs waiting over 15 minutes",
-  ]);
-  assert.equal(t.open().length, 2);
+  assert.deepEqual(t.said(), ["opened: deaf is idle but has not taken 2 jobs"]);
+  assert.equal(t.open().length, 1);
 
   // It comes back, and for a few minutes only the oldest job seems to have somewhere to go. The line behind it is
   // still the same long line.
@@ -498,13 +497,12 @@ test("another machine’s trouble never takes over an alert, and one that comes 
   await u.play(3, "dogwood", pair("online"), line.slice(0, 1));
   await u.play(2, "dogwood", pair("online"), line);
   await u.play(11, "dogwood", pair("offline"), line);
-  const both = [
-    "opened: deaf is idle but has not taken this job",
-    "opened: 1 job waiting over 15 minutes",
-  ];
-  assert.deepEqual(u.said(), both);
+  assert.deepEqual(u.said(), ["opened: 1 job waiting over 15 minutes"]);
   await u.play(9, "dogwood", pair("online"), line);
-  assert.deepEqual(u.said(), both);
+  assert.deepEqual(u.said().slice(1), [
+    "changed: Still a problem: deaf is idle but has not taken 3 jobs",
+  ]);
+  assert.equal(u.open().length, 1);
 
   // A slow job whose runner drops out for a while is one slow job.
   const r = await scene("Slow Twice", "birch"),
@@ -525,7 +523,7 @@ test("another machine’s trouble never takes over an alert, and one that comes 
   ]);
 });
 
-test("one start that ends two alerts is one message", async () => {
+test("one start is one message, even if it ends two alerts", async () => {
   const s = await scene("Double End", "acme"),
     fleet = (deaf) => [
       runner("deaf", linux, "online", deaf),
@@ -534,17 +532,16 @@ test("one start that ends two alerts is one message", async () => {
   await s.play(5, "acme", fleet(false));
   const jobs = [1, 2].map((n) => job("acme/app", "Build " + n, linux, s.now()));
   await s.play(17, "acme", fleet(false), jobs);
-  assert.equal(s.said().length, 2);
+  assert.equal(s.said().length, 1);
   // Both start on the runner that had been passing them over.
   start(jobs[0], "deaf", s.now());
   start(jobs[1], "deaf", s.now());
   await s.play(1, "acme", fleet(true), jobs);
-  const news = s.said().slice(2);
-  assert.equal(news.length, 1, news.join("\n"));
-  assert.match(last(s).text, /^This ends 2 alerts: “.+” and “.+”\./);
-  assert.equal(last(s).incidents.length, 2);
+  assert.deepEqual(s.said().slice(1), [
+    "resolved: Recovered: 2 jobs have started",
+  ]);
 
-  // And when the two ends came at different times, but a dead route kept both.
+  // Two alerts about one job, whose ends came at different times, but a dead route kept both.
   const late = await scene("Late Double", "elm"),
     k = job("elm/app", "Shared", gpu, late.now()),
     gap = [runner("tower", linux)];
@@ -579,23 +576,41 @@ test("one start that ends two alerts is one message", async () => {
   ]);
   assert.equal(last(late).incidents.length, 2);
 
-  // The same when they give up instead: neither cause is fixed, and that is said once too.
+  assert.match(last(late).text, /^This ends 2 alerts: “.+” and “.+”\./);
+
+  // The same when they give up instead: the cause is not fixed, and that is said once too.
   const r = await scene("Double Loss", "birch");
   await r.play(5, "birch", fleet(false));
   const lost = [1, 2].map((n) => job("birch/app", "Test " + n, linux, r.now()));
   await r.play(17, "birch", fleet(false), lost);
-  assert.equal(r.said().length, 2);
   lost.forEach((j) => cancel(j, r.now()));
   await r.play(13, "birch", fleet(false), lost);
-  assert.equal(r.said().length, 3, r.said().join("\n"));
+  assert.equal(r.said().length, 2, r.said().join("\n"));
   assert.match(last(r).title, /ended without running$/);
-  assert.match(last(r).text, /^It was behind 2 alerts: “.+” and “.+”\./);
   assert.match(last(r).text, /deaf is idle and has not been seen to take/);
-  assert.equal(
-    last(r).text.split("Relay tells you").length,
-    2,
-    "one promise for both",
-  );
+  // Behind two alerts, it names both and promises once. A pause that one of them announced counts for the message.
+  const { compose, part } = await import("../saas/messages.mjs"),
+    end = (id, title, pause) =>
+      part(
+        "ended",
+        { id, kind: "wait", title, why: "", todo: "", opened: r.now() - HOUR },
+        {
+          said: { title: "Test ended without running", text: title + "." },
+          end: "one",
+          at: r.now(),
+          patience: 15 * MIN,
+          pause,
+        },
+        r.now(),
+      ),
+    m = compose(
+      [end("a", "Line A", 0), end("b", "Line B", r.now() + 2 * HOUR)],
+      "",
+      r.now(),
+    );
+  assert.match(m.text, /^It was behind 2 alerts: “Line A” and “Line B”\./);
+  assert.equal(m.text.split("Relay tells you").length, 2);
+  assert.match(m.text, /but not before \d\d:\d\d UTC/);
 });
 
 test("jobs behind held-back ones get the same cause, and nobody is told to add a runner beside idle ones", () => {
@@ -1090,7 +1105,7 @@ test("alerts from the previous Relay carry on: a stopped line is reported and a 
     fleet = [runner("deaf", linux), runner("one", linux, "online", true)],
     j = job("birch/app", "Build", linux, r.now() + 5 * MIN);
   await r.play(5, "birch", fleet);
-  await r.play(5, "birch", fleet, [j]);
+  await r.play(17, "birch", fleet, [j]);
   r.relay.db.run(
     "UPDATE incidents SET outlook = '{}', subject = json_remove(subject, '$.deaf')",
   );

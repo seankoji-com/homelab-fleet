@@ -685,7 +685,7 @@ test("a database from the previous version opens with its history intact", async
     ALTER TABLE incidents DROP COLUMN idle; ALTER TABLE incidents DROP COLUMN repeats; ALTER TABLE incidents DROP COLUMN told;
     ALTER TABLE incidents DROP COLUMN outcome; ALTER TABLE incidents DROP COLUMN ending; ALTER TABLE deliveries DROP COLUMN held;
     ALTER TABLE users DROP COLUMN mailbox; ALTER TABLE users DROP COLUMN proven;
-    ALTER TABLE incidents DROP COLUMN outlook; DROP TABLE covers; DROP INDEX incidents_bundle; ALTER TABLE incidents DROP COLUMN bundle;
+    ALTER TABLE incidents DROP COLUMN outlook; ALTER TABLE runners DROP COLUMN ephemeral; ALTER TABLE runners DROP COLUMN kept; DROP TABLE covers; DROP INDEX incidents_bundle; ALTER TABLE incidents DROP COLUMN bundle;
     ALTER TABLE deliveries DROP COLUMN tried; ALTER TABLE channels DROP COLUMN rest; PRAGMA user_version = 1`);
   db.close();
   t = await local({ path });

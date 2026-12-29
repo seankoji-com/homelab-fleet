@@ -17,9 +17,13 @@ import {
   duration,
   fit,
   hostOf,
+  limitOf,
+  lineKey,
   listed,
   online,
+  platforms,
   poolOf,
+  quoted,
   refusal,
   restart,
   roughly,
@@ -54,6 +58,8 @@ export const defaults = {
   offline: "all",
   offlineAfter: 10,
   weekly: false,
+  // Lines with a normal wait of their own, by account and labels: how long, who said so and when.
+  lines: {},
 };
 export const settings = (db, ws) => {
   const own = JSON.parse(
@@ -61,6 +67,26 @@ export const settings = (db, ws) => {
   );
   return { ...defaults, ...own, quiet: { ...quietDefaults, ...own.quiet } };
 };
+// What a household treats as a long wait on each line that has its own limit. One that Relay worked out never undercuts
+// the general limit.
+export const limits = (s) =>
+  Object.fromEntries(
+    Object.entries(s.lines)
+      .filter(([, x]) => x.minutes)
+      .map(([k, x]) => [
+        k,
+        (x.by === "relay" ? Math.max(x.minutes, s.longWait) : x.minutes) *
+          MINUTE,
+      ]),
+  );
+const lined = (s, j) => limitOf(j, { limits: limits(s) }, s.longWait * MINUTE);
+// The jobs an alert is about, as a line. Older alerts did not keep their labels.
+const lineOf = (i) => ({
+  source: i.s.source,
+  labels: i.s.wants[0]?.labels || [],
+});
+// Beside runners that work, an idle one is reported once a job has waited this long.
+const beside = (ms) => Math.min(ms, HOUR);
 const about = ["silent", "access"];
 // While jobs are only in line, the alert still remembers what it was opened for.
 const cause = (i) => i.s.origin?.kind || i.kind;
@@ -85,17 +111,16 @@ const subject = (jobs) => ({
 });
 const waiting = (n, oldest) =>
   count(n, "job") + " waiting, oldest " + duration(oldest) + ". ";
-const common = ["linux", "macos", "windows", "x64", "arm64", "arm"];
 const platform = (r) =>
   r.labels
     .map((l) => l.toLowerCase())
-    .filter((l) => common.includes(l))
+    .filter((l) => platforms.includes(l))
     .sort()
     .join();
 // Two lines can be long at once, so a title says which one it means, by the labels that set it apart.
 const lineName = (j, several) => {
   const own = j.labels.filter((l) => l.toLowerCase() !== "self-hosted"),
-    special = own.filter((l) => !common.includes(l.toLowerCase())),
+    special = own.filter((l) => !platforms.includes(l.toLowerCase())),
     named = special.length ? special : several ? own : [];
   return named.length
     ? " for " +
@@ -147,8 +172,9 @@ const holding = (i) => i.s.holding ?? i.opened;
 // Runners an alert says are not taking jobs, and that have still not been seen to take one.
 const unproven = (db, ws, i, d) =>
   Object.entries(i.s.deaf || {}).filter(
-    ([key]) => !worked(db, ws, key, holding(i), d),
+    ([key]) => !kept(d, key) && !worked(db, ws, key, holding(i), d),
   );
+const kept = (d, key) => d.runners.some((r) => r.kept && runnerKey(r) === key);
 
 // Everything wrong right now, keyed by cause so the same problem never opens twice.
 export function conditions(db, ws, now, open = []) {
@@ -221,7 +247,9 @@ export function conditions(db, ws, now, open = []) {
   const d = snapshot(db, ws, now);
   if (!d.observed || now - d.observed > s.silence * MINUTE)
     return { found, s, d: null };
+  d.limits = limits(s);
   const at = d.observed,
+    most = (j) => lined(s, j),
     diag = diagnose(d, at, s.longWait * MINUTE, s.stall * MINUTE),
     off = new Map(
       d.runners
@@ -244,13 +272,24 @@ export function conditions(db, ws, now, open = []) {
       facts: [a.group],
     };
     const source = a.jobs[0].source || "";
-    if (a.kind === "lost") outages.push({ sets: [a.runners], lost: [a] });
+    if (a.deaf?.length) {
+      // With nothing else to run them, jobs that an idle runner passes over are a problem at once. Beside runners that
+      // work they are only in line, so they wait as long as any other before anybody hears of it. Once they have, the
+      // alert stays while jobs pass that runner by.
+      const old = idleAlert(open, source);
+      if (
+        a.blocked ||
+        a.jobs.some((j) => at - j.created > beside(most(j))) ||
+        (old && (!old.idle || at - old.idle < LULL))
+      )
+        into(held, "undispatched:" + source, a);
+    } else if (a.kind === "lost")
+      outages.push({ sets: [a.runners], lost: [a] });
     else if (a.kind === "offline") {
       const since = Math.max(...a.runners.map((k) => off.get(k)?.since ?? at));
       if (at - since >= BLIP) outages.push({ sets: [a.runners], need: [a] });
     } else if (a.kind === "slow")
       into(slow, "slow:" + source + ":" + a.jobs[0].run, a);
-    else if (a.kind === "undispatched") into(held, "undispatched:" + source, a);
     else if (a.kind === "unmatched") {
       // "No runners are registered" already covers every label.
       if (open.some((i) => i.kind === "none" && i.s.source === source))
@@ -278,13 +317,16 @@ export function conditions(db, ws, now, open = []) {
   // One hold at GitHub usually affects several repositories at once, so this is one alert. Each runner and
   // repository in it is news once, or a second machine that stops listening would hide behind the first.
   for (const [key, list] of held) {
-    const old = open.find(
-      (i) => i.s.slots && key === "undispatched:" + i.s.source,
-    );
+    const old = idleAlert(open, key.slice("undispatched:".length));
     add(
       key,
-      heldBack(list, diag, at, old, (k) =>
-        old ? worked(db, ws, k, holding(old), d) : false,
+      heldBack(
+        list,
+        diag,
+        at,
+        old,
+        (k) => (old ? worked(db, ws, k, holding(old), d) : false),
+        (k) => kept(d, k),
       ),
     );
   }
@@ -307,21 +349,37 @@ export function conditions(db, ws, now, open = []) {
     });
   }
   // Long waits are grouped by labels, because the set of busy runners changes from minute to minute.
-  const pools = new Map();
-  const lineOf = (j) => "wait:" + (j.source || "") + ":" + poolOf(j),
-    tooLong = d.queued.filter((j) => at - j.created > s.longWait * MINUTE),
-    // A job that one idle runner passed over still waits in this line, but alone it is only that runner's problem.
-    long = new Set([
-      ...tooLong
-        .filter((j) => diag.causes.get(j.id).kind === "busy")
-        .map(lineOf),
-      ...open.filter((i) => i.kind === "wait").map((i) => i.key),
-    ]);
-  for (const j of tooLong) {
+  const pools = new Map(),
+    lane = (j) => "wait:" + lineKey(j);
+  for (const j of d.queued) {
     const x = diag.causes.get(j.id);
-    if ((x.kind === "busy" || x.queue) && long.has(lineOf(j)))
-      into(pools, lineOf(j), [j, x.queue || x]);
+    // Beside an idle runner that takes nothing, the line is part of that problem.
+    if (x.kind === "busy" && !x.deaf.length && at - j.created > most(j))
+      into(pools, lane(j), [j, x]);
   }
+  // Whether a line gets longer. The page and the messages say so in the same words.
+  const flow = (j) => {
+    const rows = db
+        .all(
+          "SELECT labels, created, start FROM jobs WHERE workspace = ? AND source = ? AND created > ?",
+          ws,
+          j.source || "",
+          at - 3 * DAY,
+        )
+        .filter((x) => poolOf(asJob(x)) === poolOf(j)),
+      came = rows.filter((x) => x.created > at - HOUR && x.created <= at),
+      went = rows.filter((x) => x.start > at - HOUR && x.start <= at);
+    return {
+      grows: came.length > went.length,
+      stands: !went.length,
+      text:
+        " In the last hour " +
+        came.length +
+        " joined this line and " +
+        went.length +
+        " started.",
+    };
+  };
   // The earliest "it is back, and Relay tells you if nothing starts" that is still the last word on some route.
   const promised = (id) => {
     const last = new Map(
@@ -351,14 +409,18 @@ export function conditions(db, ws, now, open = []) {
     ]).size > 1;
   for (const [key, list] of pools) {
     const [j, x] = list[0],
-      repos = new Set(list.map(([j]) => j.repo)).size;
+      repos = new Set(list.map(([j]) => j.repo)).size,
+      size = d.queued.filter((o) => lane(o) === key).length,
+      // A reading that left jobs out can't say what joined or started.
+      pace =
+        at - j.created >= HOUR && size > 1 && !d.incomplete ? flow(j) : null;
     add(key, {
       kind: "wait",
       title:
         count(list.length, "job") +
         lineName(j, several) +
         " waiting over " +
-        s.longWait +
+        Math.round(most(j) / MINUTE) +
         " minutes",
       why:
         "Oldest is " +
@@ -366,13 +428,43 @@ export function conditions(db, ws, now, open = []) {
         ", " +
         duration(at - j.created) +
         " so far. " +
+        (size > list.length ? size + " jobs are in this line. " : "") +
         (repos > 1 ? "They are in " + repos + " repositories. " : "") +
         x.title +
         ". " +
-        x.why,
-      todo: x.todo,
+        x.why +
+        (pace ? pace.text : ""),
+      todo:
+        pace?.stands && !x.made
+          ? // A line in which nothing starts is stuck behind something, and more hardware would only hide that.
+            "Nothing in this line has started for an hour. Check what " +
+            listed(
+              x.runners.map((k) =>
+                called(
+                  d.runners.find((r) => runnerKey(r) === k),
+                  d.runners,
+                ),
+              ),
+              4,
+            ) +
+            (x.runners.length === 1 ? " is" : " are") +
+            " running. If it has stopped, cancel it in GitHub or restart that runner’s service. If it is just long, " +
+            (x.command
+              ? x.todo[0].toLowerCase() + x.todo.slice(1)
+              : "add another runner with " + quoted(j.labels) + ".")
+          : pace?.grows && !x.command && !x.made
+            ? "More jobs join this line than leave it. Add another runner with " +
+              quoted(j.labels) +
+              ", or cancel runs you no longer need."
+            : x.todo,
       command: x.command || "",
       subject: { ...subject(list.map(([j]) => j)), pool: poolOf(j) },
+      size,
+      paced: true,
+      // Nothing was wrong with the runners, so this may be an ordinary busy moment.
+      calm: !x.command && !x.made,
+      peak: at - j.created,
+      label: lineName(j, true),
     });
   }
 
@@ -385,8 +477,13 @@ export function conditions(db, ws, now, open = []) {
     dark = [];
   if (s.offline !== "blocking" && !calm)
     for (const source of new Set(d.runners.map((r) => r.source))) {
-      const all = d.runners.filter((r) => r.source === source);
-      if (all.some((r) => r.status !== "offline") || blocked(source)) continue;
+      const all = d.runners.filter((r) => r.source === source && !r.oneoff);
+      if (
+        !all.length ||
+        all.some((r) => r.status !== "offline") ||
+        blocked(source)
+      )
+        continue;
       const since = Math.max(...all.map((r) => r.since));
       if (at - since >= s.offlineAfter * MINUTE)
         dark.push({ sets: [all.map(runnerKey)], dark: { source, all, since } });
@@ -395,6 +492,7 @@ export function conditions(db, ws, now, open = []) {
   if (s.offline === "any" && !calm)
     for (const [key, r] of off)
       if (
+        !r.oneoff &&
         at - r.since >= s.offlineAfter * MINUTE &&
         !outages.some((o) => o.sets.flat().includes(key))
       )
@@ -440,27 +538,45 @@ export function conditions(db, ws, now, open = []) {
   return { found, s, d };
 }
 
-// Jobs that idle runners have not taken, by the runner each one was matched to. `old` is the alert that already
-// covers them, if any, and `proven` says whether a runner has been seen at work since the hold began.
-function heldBack(list, diag, at, old, proven) {
+// The alert that already speaks for idle runners of an account, if there is one.
+const idleAlert = (open, source) => {
+  const all = open.filter((i) => i.s.slots && i.s.source === source);
+  return all.find((i) => i.kind === "undispatched") || all[0];
+};
+// Jobs that idle runners have not taken, by the runner each one was matched to, and the jobs in line behind them.
+// `old` is the alert that already covers them, if any, `proven` says whether a runner has been seen at work since the
+// hold began, and `aside` whether the household keeps it idle.
+function heldBack(list, diag, at, old, proven, aside) {
   const jobs = list
       .flatMap((a) => a.jobs)
       .sort((a, b) => a.created - b.created),
+    of = (j) => {
+      const x = diag.causes.get(j.id);
+      return {
+        ...x,
+        slot: x.slot || x.deaf[0],
+        slotName: x.slotName || x.names[0],
+      };
+    },
+    passed = jobs.filter((j) => diag.causes.get(j.id).kind === "undispatched"),
+    // For a moment the oldest job can seem to have somewhere to go. The rest of the line still stands.
+    known = passed.length ? passed : jobs.slice(0, 1),
+    line = list.some((a) => !a.blocked),
     before = old?.s.slots || {},
     by = new Map(),
     slots = {},
     labels = {};
-  for (const j of jobs) {
-    const x = diag.causes.get(j.id);
+  for (const j of known) {
+    const x = of(j);
     (by.get(x.slot) || by.set(x.slot, []).get(x.slot)).push([j, x]);
   }
   // Which idle runner a job is matched to can change while nothing else does. That is not a second runner failing,
   // so a job keeps the runner it was first reported with, and a new job stands for one not named yet.
   const taken = new Set(
-    jobs.flatMap((j) => (before[j.id] ? [before[j.id][0]] : [])),
+    known.flatMap((j) => (before[j.id] ? [before[j.id][0]] : [])),
   );
-  for (const j of jobs) {
-    const x = diag.causes.get(j.id),
+  for (const j of known) {
+    const x = of(j),
       spare = [...by].find(([k]) => !taken.has(k))?.[1][0][1];
     slots[j.id] =
       before[j.id] ||
@@ -474,7 +590,7 @@ function heldBack(list, diag, at, old, proven) {
     Object.entries({
       ...old?.s.deaf,
       ...Object.fromEntries(Object.values(slots)),
-    }).filter(([k]) => !proven(k)),
+    }).filter(([k]) => !aside(k) && !proven(k)),
   );
   for (const [key, name] of Object.values(slots))
     labels["runner:" + key] = name;
@@ -484,12 +600,13 @@ function heldBack(list, diag, at, old, proven) {
     names = held.map((l) => l[0][1].slotName),
     [first] = held[0],
     repos = [...new Set(jobs.map((j) => j.repo))],
-    own = jobs.every((j) => diag.causes.get(j.id).own),
+    own = known.every((j) => of(j).own),
+    behind = jobs.length - known.length,
     also = Object.values(deaf).filter((n) => !names.includes(n));
   // Once a runner is known not to take jobs, more repositories waiting on it are the same problem. If it does work
   // and still passes a repository over, the repository is the problem, because a runner group refuses one at a time.
   const facts = Object.keys(labels);
-  for (const j of jobs) {
+  for (const j of known) {
     labels["repo:" + j.repo] = j.repo;
     if (!deaf[slots[j.id][0]]) facts.push("repo:" + j.repo);
   }
@@ -500,26 +617,45 @@ function heldBack(list, diag, at, old, proven) {
       slots,
       names,
       deaf,
+      line,
       holding: old ? holding(old) : at,
     },
     facts: ["hold", ...new Set(facts)],
-    // Named in the message all the same, so they are not news later.
-    known: repos.map((r) => "repo:" + r),
+    // Named in the message all the same, so they are not news later. That includes the long line beside it.
+    known: [...repos.map((r) => "repo:" + r), ...(line ? ["wait"] : [])],
     labels,
+    size: jobs.length,
+    paced: line,
   };
   const tail = also.length
-    ? " " +
-      listed(also) +
-      (also.length === 1 ? " has" : " have") +
-      " not been seen to take a job either since this was reported."
-    : "";
-  if (held.length === 1)
+      ? " " +
+        listed(also) +
+        (also.length === 1 ? " has" : " have") +
+        " not been seen to take a job either since this was reported."
+      : "",
+    // Only a runner that a whole organisation shares can be kept from some of its repositories.
+    meant =
+      line && !own
+        ? " If " +
+          listed(names, 4) +
+          (names.length === 1 ? " is" : " are") +
+          " meant to stay idle, say so on this alert’s page."
+        : "";
+  if (held.length === 1) {
+    const a = list.find((a) => a.jobs.includes(first[0])),
+      advice = a.todo.replace("this repository", listed(repos, 6));
     return {
       ...base,
-      title: jobs.length === 1 ? first[1].title : refusal(names, jobs.length),
+      title:
+        jobs.length === 1 && passed.length
+          ? first[1].title
+          : refusal(names, jobs.length),
       why: waiting(jobs.length, at - jobs[0].created) + first[1].why + tail,
-      todo: list.find((a) => a.jobs.includes(first[0])).todo,
+      // The command, if any, belongs right after the advice.
+      todo: a.command ? meant.trim() + (meant && " ") + advice : advice + meant,
+      command: a.command || "",
     };
+  }
   return {
     ...base,
     title: refusal(names, jobs.length),
@@ -543,18 +679,24 @@ function heldBack(list, diag, at, old, proven) {
       (held.length > 6
         ? held.length - 6 + " more runners are the same. "
         : "") +
-      "GitHub may be holding the jobs back, or the runners may have stopped listening." +
+      (behind
+        ? count(behind, "more job") +
+          (behind === 1 ? " is" : " are") +
+          " in line behind them. "
+        : "") +
+      "The runners may have stopped listening, or GitHub may be holding the jobs back." +
       tail,
-    todo: own
-      ? "On each machine, check that its service is still listening: " +
-        listed(
-          held.map(([[j, x]]) => x.slotName + " for " + j.repo),
-          6,
-        ) +
-        ". Its log is in the runner’s `_diag` folder. Then check in GitHub for a required approval or a concurrency limit."
-      : "In GitHub, check that the runner group allows " +
-        listed(repos, 6) +
-        ", then check approvals and concurrency limits. If those are fine, check that the service on each machine is still listening.",
+    todo:
+      (own
+        ? "On each machine, check that its service is still listening: " +
+          listed(
+            held.map(([[j, x]]) => x.slotName + " for " + j.repo),
+            6,
+          ) +
+          ". Its log is in the runner’s `_diag` folder. Then check in GitHub for a required approval or a concurrency limit."
+        : "On each machine, check that its service is still listening (its log is in the runner’s `_diag` folder). If it is, check in GitHub that the runner group allows " +
+          listed(repos, 6) +
+          ", then approvals and concurrency limits.") + meant,
   };
 }
 
@@ -562,8 +704,6 @@ function heldBack(list, diag, at, old, proven) {
 // The page changes with the same reading. It is not "recovered" until the last of those jobs has started.
 function inLine(open, d, diag, s, at, held, promised) {
   const out = [],
-    limit = s.longWait * MINUTE,
-    allow = Math.max(limit, STANDING),
     queue = new Map(d.queued.map((j) => [j.id, j])),
     seen = new Set([...d.running, ...d.recent].map((j) => j.id));
   for (const i of open) {
@@ -582,12 +722,15 @@ function inLine(open, d, diag, s, at, held, promised) {
     if (
       !left.length ||
       kinds.some((x) => !["busy", "ready"].includes(x.kind)) ||
+      // Still in line behind an idle runner that takes nothing.
+      (was === "undispatched" && kinds.some((x) => x.deaf?.length)) ||
       // A job that this reading does not mention may still be stuck the old way.
       (d.incomplete && i.s.jobs.some((id) => !queue.has(id) && !seen.has(id)))
     )
       continue;
     const [first] = left,
       [x] = kinds,
+      allow = Math.max(lined(s, first), STANDING),
       busy = left.filter((j, n) => kinds[n].kind === "busy"),
       since = (i.s.origin && i.s.since) || at,
       pools = [
@@ -610,7 +753,10 @@ function inLine(open, d, diag, s, at, held, promised) {
       ),
       still = was !== "undispatched" && busy.length > 0 && at - moved > allow;
     // A long wait that Relay cannot call fixed is a problem in its own right.
-    if (was === "undispatched" && busy.some((j) => at - j.created > limit))
+    if (
+      was === "undispatched" &&
+      busy.some((j) => at - j.created > lined(s, j))
+    )
       continue;
     const up = d.runners.filter((r) => online(r) && fit(first, r)),
       able = up.find((r) => r.busy) || up[0],
@@ -747,7 +893,8 @@ function inLine(open, d, diag, s, at, held, promised) {
           ? "If it still waits once " +
             called(able, d.runners) +
             " is free, check in GitHub for a required approval or a concurrency limit."
-          : "Nothing else looks broken. Relay tells you when " +
+          : // What else is wrong is added once everything has been looked at.
+            "Relay tells you when " +
             (left.length === 1 ? "it has" : "the last of them has") +
             " started, or if " +
             (left.length === 1 ? "it does not" : "none of them does") +
@@ -823,6 +970,7 @@ function describe(list, d, off, at) {
         spare: [...off]
           .filter(
             ([k, r]) =>
+              !r.oneoff &&
               !members.includes(k) &&
               r.since > r.first &&
               near(falls, [r.since]),
@@ -979,6 +1127,20 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
       : hold;
   }
   if (!d || i.s.sources.every((x) => d.silent.includes(x))) return blind;
+  const meant = Object.entries(i.s.deaf || {}).filter(([k]) => kept(d, k));
+  if (
+    i.kind === "undispatched" &&
+    meant.length &&
+    !unproven(db, ws, i, d).length
+  )
+    return {
+      state: "rules",
+      text:
+        "You said that " +
+        listed(meant.map(([, n]) => n)) +
+        (meant.length === 1 ? " is" : " are") +
+        " meant to stay idle.",
+    };
   const visible = new Set([...d.queued, ...d.running].map((j) => j.id)),
     look = (id) => {
       const j = db.get(
@@ -1047,7 +1209,7 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
           !claimed.has(j.id) &&
           (j.source || "") === source &&
           poolOf(j) === i.s.pool &&
-          d.observed - j.created > (s.longWait * MINUTE) / 2,
+          d.observed - j.created > lined(s, j) / 2,
       );
   // The same jobs, now explained by another open incident.
   const left = i.s.jobs.filter((id) => !claimed.has(id)),
@@ -1098,7 +1260,7 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
   }
   if (stuck.length)
     return i.kind === "wait" &&
-      stuck.every((j) => d.observed - j.created <= s.longWait * MINUTE)
+      stuck.every((j) => d.observed - j.created <= lined(s, asJob(j)))
       ? { state: "rules", text: "Your new limit allows this wait." }
       : { state: "hold", back };
   if (crowded)
@@ -1198,6 +1360,17 @@ function verdict(db, ws, i, d, s, now, claimed, covered, cut) {
           " still offline.",
       };
     if (away.length + upSets.length === sets.length) {
+      if (i.s.members.every((k) => known.get(k)?.ephemeral))
+        return {
+          state: "removed",
+          title: names + (many ? " are" : " is") + " gone",
+          text:
+            (many ? "They were each" : "It was") +
+            " created for one job, so that is expected. " +
+            (lost.length
+              ? "Check in GitHub whether " + named(lost) + " has to be re-run."
+              : ""),
+        };
       const rest = d.runners.filter((r) => i.s.sources.includes(r.source));
       return rest.length
         ? {
@@ -1466,7 +1639,14 @@ export function evaluate(db, ws, now, base) {
           facts: i.s.facts || [],
           waited: stuck.length ? d.observed - stuck[0].created : 0,
           // A new job on a cause that had gone quiet is news after this long.
-          patience: Math.max(15, cause(i) === "wait" ? s.longWait : 0) * MINUTE,
+          patience: Math.max(
+            15 * MINUTE,
+            cause(i) === "wait"
+              ? lined(s, lineOf(i))
+              : i.s.line
+                ? beside(lined(s, lineOf(i)))
+                : 0,
+          ),
           ...more,
           about: {
             // When this was true, which is not always when it is sent.
@@ -1477,6 +1657,9 @@ export function evaluate(db, ws, now, base) {
             jobs: stuck.length,
             oldest: stuck[0]?.created,
             sample: stuck[0] && stuck[0].name + " (" + stuck[0].repo + ")",
+            // How many jobs are in it, late or not. What a route was told is compared with this to see if it got worse.
+            size: more.size ?? stuck.length,
+            line: more.label,
             spare: outage(i.kind) ? spare : [],
             fell: i.s.falls?.length ? Math.min(...i.s.falls) : null,
             ...extra,
@@ -1514,19 +1697,20 @@ export function evaluate(db, ws, now, base) {
           ? x.subject.members.some((k) => i.s.members.includes(k))
           : i.kind === "none" && x.subject.sources.includes(i.s.source)),
     );
+    // An idle runner that was away for a while, which left only a long line, is the same one when it returns.
     join(
       (x, i) =>
-        // A long line beside an idle runner that takes nothing is a second problem, not a new name for the first.
-        !(
-          x.kind === "wait" &&
-          cause(i) === "undispatched" &&
-          unproven(db, ws, i, d).length
-        ) &&
+        x.kind === "undispatched" &&
+        i.kind === "wait" &&
+        i === idleAlert(open, x.subject.source),
+    );
+    join(
+      (x, i) =>
         // Only jobs that wait. One that ran and then lost its runner has a new problem, not the old one.
-        ((x.subject.jobs || []).some((id) => i.s.jobs.includes(id)) ||
-          (about.includes(x.kind) &&
-            about.includes(i.kind) &&
-            x.subject.source === i.s.source)),
+        (x.subject.jobs || []).some((id) => i.s.jobs.includes(id)) ||
+        (about.includes(x.kind) &&
+          about.includes(i.kind) &&
+          x.subject.source === i.s.source),
     );
     // How often this has recovered lately, only to come back.
     const comebacks = (key) =>
@@ -1583,6 +1767,14 @@ export function evaluate(db, ws, now, base) {
           span(steady(x.subject.origin.key)) +
           " before Relay calls it recovered.";
       if (!line) x.subject.facts = x.facts;
+      if (x.kind === "wait") {
+        const s = old?.s || {};
+        // An idle runner this alert began with is not forgotten while it is out of sight.
+        if (s.slots)
+          for (const k of ["slots", "deaf", "holding"]) x.subject[k] = s[k];
+        x.subject.peak = Math.max(s.peak || 0, x.peak);
+        x.subject.calm = x.calm && !s.slots && s.calm !== false;
+      }
       x.subject.returned = old?.idle ? now : old?.s.returned;
       const fields = {
         key: x.key,
@@ -1601,7 +1793,7 @@ export function evaluate(db, ws, now, base) {
           workspace: ws,
           ...fields,
           opened: now,
-          told: JSON.stringify(x.facts),
+          told: JSON.stringify([...x.facts, ...(x.known || [])]),
         };
         db.run(
           "INSERT INTO incidents (" +
@@ -1611,7 +1803,13 @@ export function evaluate(db, ws, now, base) {
             ")",
           ...Object.values(row),
         );
-        i = { ...row, muted: null, bundle: null, told: x.facts, s: x.subject };
+        i = {
+          ...row,
+          muted: null,
+          bundle: null,
+          told: JSON.parse(row.told),
+          s: x.subject,
+        };
       } else {
         // `told` is every cause this alert has had, which is what muting covers. What a route has heard is kept
         // with its messages. An older Relay kept neither, or named held-back jobs only by kind, and has already
@@ -1636,6 +1834,7 @@ export function evaluate(db, ws, now, base) {
                 ...new Set([
                   ...old.told,
                   ...x.facts,
+                  ...(x.known || []),
                   ...(adopt ? x.facts.map((f) => "heard:" + f) : []),
                 ]),
               ];
@@ -1697,7 +1896,13 @@ export function evaluate(db, ws, now, base) {
         hear(
           i,
           "open",
-          { labels: x.labels, known: x.known },
+          {
+            labels: x.labels,
+            known: x.known,
+            size: x.size,
+            paced: x.paced,
+            label: x.label,
+          },
           i.s.origin ? { first: i.s.origin.title } : {},
         );
     }
@@ -1761,10 +1966,11 @@ export function evaluate(db, ws, now, base) {
             .join(" "),
           over,
         );
-        const said = {
-          title: v.title,
-          text: [lasted, v.text].filter(Boolean).join(" "),
-        };
+        const normal = learn(db, ws, s, first, now),
+          said = {
+            title: v.title,
+            text: [lasted, v.text, normal].filter(Boolean).join(" "),
+          };
         hear(
           first,
           "resolved",
@@ -1847,6 +2053,30 @@ export function evaluate(db, ws, now, base) {
         else hear(first, "void");
       }
     }
+    // "Nothing else looks broken" is a claim about the whole house, so it is made last, and only if it holds.
+    for (const x of list.filter((x) => x.state === "eased")) {
+      const others = db.get(
+          "SELECT count(*) n FROM incidents WHERE workspace = ? AND id <> ? AND " +
+            pressing,
+          ws,
+          x.i.id,
+        ).n,
+        sure =
+          !d.incomplete &&
+          !d.silent.length &&
+          d.runners.every((r) => online(r) || r.oneoff);
+      const todo =
+        (others
+          ? "Nothing to do for this one, but " +
+            count(others, "other problem") +
+            (others === 1 ? " is" : " are") +
+            " open. "
+          : sure
+            ? "Nothing else looks broken. "
+            : "Nothing to do for this one. ") + x.i.todo;
+      set(x.i, { todo });
+      x.i = { ...x.i, todo };
+    }
     // One job starting, or giving up, can end several alerts at once. That is one piece of news.
     for (const state of ["resolved", "ended"]) {
       const ends = list.filter((x) => x.state === state);
@@ -1871,6 +2101,80 @@ export function evaluate(db, ws, now, base) {
     });
   });
 }
+
+// Three times in a week that one line went over the general limit and cleared by itself, with every runner working, is
+// how that line behaves. Relay then allows for it, once and never beyond an hour, and says so. It returns what to say.
+const ROUTINE = 3;
+function learn(db, ws, s, i, now) {
+  if (i.kind !== "wait" || !i.s.pool || s.longWait * MINUTE >= HOUR) return "";
+  const key = i.s.source + ":" + i.s.pool;
+  if (s.lines[key]) return "";
+  const past = db
+    .all(
+      "SELECT * FROM incidents WHERE workspace = ? AND key = ? AND resolved IS NOT NULL AND opened > ? ORDER BY resolved DESC, rowid DESC LIMIT ?",
+      ws,
+      i.key,
+      now - 7 * DAY,
+      ROUTINE,
+    )
+    .map(load);
+  if (
+    past.length < ROUTINE ||
+    past.some(
+      (o) =>
+        o.outcome !== "recovered" ||
+        !o.s.calm ||
+        o.told.some((f) => f.replace("heard:", "") !== "wait"),
+    )
+  )
+    return "";
+  const peak = Math.max(...past.map((o) => o.s.peak)),
+    minutes = Math.ceil((peak * 1.2) / (5 * MINUTE)) * 5;
+  if (minutes > 60 || minutes <= s.longWait) return "";
+  setLine(db, ws, key, { minutes, by: "relay", at: now });
+  const name = lineName(i.s.wants[0], true).slice(" for ".length);
+  noteChange(
+    db,
+    ws,
+    now,
+    "Relay learned that waits of up to " +
+      minutes +
+      " minutes are normal for " +
+      name.replaceAll("`", ""),
+  );
+  return (
+    "This line has gone over " +
+    s.longWait +
+    " minutes " +
+    ROUTINE +
+    " times in a week and cleared by itself each time, within " +
+    roughly(peak) +
+    ". From now on Relay treats up to " +
+    minutes +
+    " minutes as normal for " +
+    name +
+    ". You can change that on this alert’s page."
+  );
+}
+// Settings a household can change from the page where the question comes up. Every change is dated in Trends.
+export function setLine(db, ws, key, value) {
+  const own = JSON.parse(
+    db.get("SELECT settings FROM workspaces WHERE id = ?", ws).settings,
+  );
+  db.run(
+    "UPDATE workspaces SET settings = ? WHERE id = ?",
+    JSON.stringify({ ...own, lines: { ...own.lines, [key]: value } }),
+    ws,
+  );
+}
+export const noteChange = (db, ws, now, title) =>
+  db.run(
+    "INSERT INTO changes (id, workspace, at, kind, title) VALUES (?,?,?,'setting',?)",
+    randomUUID(),
+    ws,
+    now,
+    title,
+  );
 
 // A machine that goes offline at the same hour on several days is probably meant to.
 function nightly(db, ws, x, now) {

@@ -45,10 +45,10 @@ If GitHub rejects the token, the collector stops using it, tells Relay and resum
 
 | Alert | When |
 |---|---|
-| No match | No runner has a job's labels |
+| No match | No runner has a job's labels, or the runner that should have been created for it has not come |
 | Offline | The only matching runner has been offline for two minutes |
-| Held back | A matching runner has been idle for three minutes and has not taken the job |
-| Long wait | A job has waited 15 minutes for a busy runner |
+| Held back | A matching runner has been idle for three minutes and has not taken the job, and nothing else can run it. If other runners work, once the job has waited 15 minutes |
+| Long wait | A job has waited 15 minutes for a busy runner, or longer than you or Relay set as normal for its labels |
 | Not moving | A problem was fixed, but none of the jobs behind it has started for an hour |
 | Stalled | A job has run 1.5 times its usual time, or two hours with no history |
 | Runner lost | A runner went offline during a job |
@@ -63,13 +63,14 @@ A runner is identified by its account, repository and name together. One machine
 
 ### What one alert covers, and how it ends
 
-One problem is one alert. It reminds you daily while it needs you.
+One problem is one alert. It reminds you daily while it needs you, and speaks again sooner if the queue really gets worse.
 
-- **Repeated pushes.** If a job ends without running, the alert stays under "Still watching" while its cause remains, and the next job stuck the same way joins it. You hear about it again if that job waits 15 minutes, or your own limit if that is longer. After each such message the pause before the next one grows: 30 minutes, then 2, 4 and 6 hours. It starts again after a day without one. When a pause will outlast the usual 15 minutes, the message says until when. The alert closes after a day with no such job, or after 6 hours for long waits and held-back jobs.
+- **Getting worse.** A line behind busy runners is news again when its oldest job has waited 1, 3, 6, 12 or 24 hours. Any waiting queue is, once it holds twice as many jobs as you last heard, and at least ten more. The message starts with the numbers and says what you last heard. After each one the gap to the next grows: at least 30 minutes, then 2, 4 and 6 hours. The alert's page says which mark comes next.
+- **Repeated pushes.** If a job ends without running, the alert stays under "Still watching" while its cause remains, and the next job stuck the same way joins it. You hear about it again if that job waits 15 minutes, or your own limit if that is longer. After each such message the pause before the next one grows: 30 minutes, then 2, 4 and 6 hours. It starts again after a day without one. When a pause will outlast the usual 15 minutes, the message says until when. A pause that was not announced does not hold back a promise. The alert closes after a day with no such job, or after 6 hours for long waits and held-back jobs.
 - **A new cause.** If the same job starts waiting for a different reason, the same alert is updated and you hear about each cause once.
 - **Fixed, with a queue behind it.** When the runner is back or has the label but jobs are still in line, the page says so with the next reading. The message follows once the fix has lasted 2 minutes, half an hour the second time and 6 hours after that. It is not called recovered until the last of those jobs has started. If none of them starts for an hour (or your long-wait limit, if longer), that is a new problem and you hear about it, with what the runner is doing if Relay can see it. If the first problem returns, that is news again.
 - **Held-back jobs.** One alert per account, about the runners that took nothing. Another runner is news. Another repository is news only if the runner has been seen at work since, because then the repository is what it refuses. The second message is at least 10 minutes after the first, then 20, 40 and so on. Later jobs that only those idle runners could take share the cause.
-- **An idle runner beside working ones.** The jobs are in line, not blocked, and Relay says to fix the idle runner before adding another. The alert ends when that runner is seen to take a job. A job that starts elsewhere does not end it.
+- **An idle runner beside working ones.** The jobs are in line, not blocked. The Queue page shows the idle runner after three minutes. The alert waits until a job has waited as long as any other may, and never more than an hour. The long line beside it is part of the same alert, with one set of checks: first the service, then runner group access. It ends when that runner is seen to take a job. A job that starts elsewhere does not end it.
 - **Long waits.** One alert per account and set of labels while the line stays long. It is over when nobody in that line has waited more than half your limit, not when the first job starts.
 - **Separate causes stay separate.** A second machine's trouble never replaces an alert about the first. An alert that became part of another one carries on if it stands alone again, without repeating itself.
 - **One collector, several accounts.** Accounts that one machine stopped reporting within 5 minutes of each other share one message out and one back. If only some return, the message waits up to 10 minutes and then says which are missing.
@@ -85,11 +86,21 @@ One problem is one alert. It reminds you daily while it needs you.
 | Ended | `ended` | A slow job failed, was cancelled or timed out |
 | No longer watched | None | You disconnected the collector |
 
-The other events are `opened`, `changed` (same alert, new cause), `eased` (fixed, jobs still in line), `reminder`, `plan`, `weekly` and `test`.
+The other events are `opened`, `changed` (same alert, new cause), `worse` (same cause, clearly more jobs or longer waits), `eased` (fixed, jobs still in line), `reminder`, `plan`, `weekly` and `test`.
 
-**What you hear, and when.** Every open alert's page has a line for each route: whether it was told, why Relay is holding back, and when the next message comes if nothing changes. The same rules decide the messages, so the page and a message never promise different things.
+**What you hear, and when.** Every open alert's page has a line for each route: whether it was told, why Relay is holding back, and when the next message comes if nothing changes. The same rules decide the messages, and the page is worked out again when you mute, unmute or change a setting, so the page and a message never promise different things. "Nothing else looks broken" is said only after a complete reading, with every runner online and no other alert open.
 
 One message can cover several alerts. A webhook gets all of them in `incidents`, each with its own `id`, `event`, `title`, `why`, `todo`, `command` and `url`. `event` and `incident` describe the most pressing one. `asOf` is the time of the reading behind the message.
+
+### What is normal in your house
+
+Relay can't know what you intend, so it asks where the question comes up. Every answer is listed on the Alerts page, can be changed in Settings, and is dated in Trends.
+
+- **A runner kept idle on purpose.** Say so with one tap on its card in Queue, on the alert's page or in Settings. Relay then stops expecting it to take jobs from repositories that it was passing over. It still reports the runner if it stops taking work from repositories it has served, or if nothing else can run a job. This is offered for runners that a whole organisation shares, because only those can be kept from a repository.
+- **A wait that is normal.** An alert about a long wait asks whether that is usual for those labels, and suggests a number. Other labels keep the general limit.
+- **Learned waits.** If one line goes over the general limit three times in a week and clears by itself each time, with every matching runner working, Relay allows a fifth more than the longest of those waits. It does this once per line, never beyond an hour, and says so in the third recovery message. Leave the number empty in Settings to go back. Relay then won't learn that line again.
+- **Runners created for one job.** GitHub marks them as ephemeral. Relay remembers their labels and how long one usually takes to start, waits twice that (5 to 15 minutes, or 10 without history), and then says that none has started. It doesn't tell you to wake or register a runner that was meant to disappear. Three recent jobs on runners that were never listed for long count as the same sign. The first job ever with a new label can still bring one alert.
+- **Muting** covers one alert, including word that it gets worse. The next alert like it is not muted, so use the answers above for something that is normal.
 
 ### Quiet hours
 
@@ -195,9 +206,12 @@ The launchd job runs `collector/` straight from the working tree, so a change th
 
 - A waiting job is unassigned, queued, asks for a self-hosted runner and was checked in the last three minutes.
 - "At least" means some repositories were not checked, so more jobs may be waiting. A reading older than three minutes keeps its facts and loses its advice.
+- In the private view, the collector reads quiet repositories in turn. While some were not read in the last three minutes, the headline gives the number checked and never says "Keeping up". What was seen to be stuck or falling behind is still said plainly.
+- The private view shows Sydney time and says so, wherever it is opened. Households see their browser's time.
+- The private view counts readings. It speaks of "the last day" only from half a day of them, and calls a runner idle only after a quarter of an hour of idle readings.
 - Age starts when GitHub creates the job. Approvals and dependencies may delay when it can start.
 - Label matching ignores case. GitHub does not tell Relay which repositories a runner group allows, so an idle match can still be refused.
-- A runner that has been idle for three minutes while a job it could run waited is not counted as spare capacity. Its card says how many jobs it has not taken.
+- A runner that has been idle for three minutes while a job it could run waited is not counted as spare capacity. Its card says how many jobs it has not taken, and all of them share one card under "What to do next".
 - "Keeping up" needs a free runner and no gap. With nothing waiting, Relay says so if no runner is registered, none is online, an offline runner has no stand-in, or every online runner is busy.
 - "3rd of 5" is the order by age among jobs that match the same runners. GitHub does not promise to follow it. An estimate is for the next slot to open, never for when one job starts.
 - Causes are ordered by job count times age. One that never clears by itself counts five times as much as a queue that is moving.
@@ -210,7 +224,7 @@ The launchd job runs `collector/` straight from the working tree, so a change th
 ## Development
 
 - `npm test` runs every unit and end-to-end test. The household tests start real servers and collectors on loopback against a synthetic GitHub.
-- `npm run saas:ui -- OUTPUT_DIR` drives every household flow in Chromium at 1440 and 390 pixels and saves screenshots. Its four parts run side by side. Add `new`, `rack`, `house` or `trust` to run one. Set `RELAY_PLAYWRIGHT` and `RELAY_CHROMIUM` if Playwright is installed elsewhere.
+- `npm run saas:ui -- OUTPUT_DIR` drives every household flow in Chromium at 1440 and 390 pixels and saves screenshots. Its five parts run side by side. Add `new`, `rack`, `house`, `trust` or `normal` to run one. Set `RELAY_PLAYWRIGHT` and `RELAY_CHROMIUM` if Playwright is installed elsewhere.
 - After editing `lib/diagnosis.js`, run `npm run sync` to update the copy inside `lib/live.html`. A test checks this.
 - `node tests/display.mjs OUTPUT_DIR` checks the private view, machine pictures and replay in Chromium. It uses made-up data and never reads `.state`.
 

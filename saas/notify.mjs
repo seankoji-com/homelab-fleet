@@ -130,7 +130,54 @@ const GATHER = 10 * MINUTE,
   HELD = [2 * MINUTE, 30 * MINUTE, 360 * MINUTE],
   // The same cause coming back after a lull is worth a message each time, with a longer pause after each one.
   // The count starts again after a day without any.
-  GAPS = [30 * MINUTE, 2 * HOUR, 4 * HOUR, 6 * HOUR];
+  GAPS = [30 * MINUTE, 2 * HOUR, 4 * HOUR, 6 * HOUR],
+  // A line that keeps moving is worth another word when its oldest wait passes one of these. The daily reminder takes
+  // over after that.
+  STEPS = [1, 3, 6, 12, 24].map((n) => n * HOUR);
+const step = (ms, limit) =>
+    STEPS.filter((s) => s > limit * 1.5 && ms >= s).length,
+  // Twice as many jobs, and at least ten more, is a different problem from the one that was reported.
+  swollen = (n) => Math.max(2 * n, n + 10);
+
+// How far a problem has grown beyond what this route last heard about it, when it may say so, and what would be next.
+function growth(x, firm, now) {
+  const from =
+      firm.findLastIndex((r) => ["ended", "eased"].includes(r.event)) + 1,
+    told = firm.slice(from),
+    last = told.at(-1),
+    limit = x.patience,
+    wait = Math.max(
+      0,
+      ...told.map((r) => (r.part.oldest ? r.part.at - r.part.oldest : 0)),
+    ),
+    size = Math.max(0, ...told.map((r) => r.part.size ?? r.part.jobs ?? 0)),
+    worse =
+      x.about.size >= swollen(size) ||
+      (!!x.paced && step(x.waited, limit) > step(wait, limit)),
+    before = told.filter((r) => r.event === "worse" && r.tried > now - DAY),
+    // The next mark, for the page.
+    mark =
+      x.paced &&
+      STEPS.find((s) => s > limit * 1.5 && s > Math.max(wait, x.waited));
+  return {
+    worse,
+    due: last
+      ? last.tried + GAPS[Math.min(before.length, GAPS.length - 1)]
+      : now,
+    next:
+      (mark ? "the oldest job has waited " + span(mark) + ", or " : "") +
+      swollen(Math.max(size, 1)) +
+      " jobs are waiting",
+    // More jobs than it last said, or the same ones for longer.
+    more: x.about.size > size,
+    was: last && {
+      ago: now - last.tried,
+      size: last.part.size ?? last.part.jobs,
+      wait: last.part.oldest && last.part.at - last.part.oldest,
+    },
+  };
+}
+const span = (ms) => (ms === HOUR ? "an hour" : ms / HOUR + " hours");
 
 // Why a message that had been tried, or was waiting, was given up on purpose. It counts neither as heard nor as lost.
 export const REPLACED = "A newer message took its place";
@@ -241,6 +288,16 @@ function decide(x, all, waiting, mates, route, now, holds) {
     after = again.length
       ? again.at(-1).tried + GAPS[Math.min(again.length, GAPS.length) - 1]
       : 0,
+    // A pause binds only if the message that promised to speak up also said until when it would not. Messages from
+    // before Relay kept that said so whenever the pause would outlast the usual wait.
+    pause =
+      last?.event !== "ended"
+        ? 0
+        : (last.part.pause ??
+          (last.part.after > last.tried + last.part.patience
+            ? last.part.after
+            : 0)),
+    worse = growth(x, firm, now),
     // Nothing got through while it was open, so its ending has to say what it was.
     unheard = silent && late.length ? { missed: x.about.first || i.title } : {},
     say = (event, more = {}, facts = x.facts, due = now) => ({
@@ -269,16 +326,19 @@ function decide(x, all, waiting, mates, route, now, holds) {
           "You heard that no job is waiting on it now, and that it is not fixed. If another job waits on it for over " +
           minutes +
           ", Relay tells you.",
-        ...(after > now + x.patience && {
+        ...((last?.event === "ended" ? pause : after) > now + x.patience && {
           what: "It has come back several times, so not before",
-          next: after,
+          next: last?.event === "ended" ? pause : after,
         }),
       },
       ...Object.fromEntries(
-        ["opened", "changed", "reminder"].map((e) => [
+        ["opened", "changed", "worse", "reminder"].map((e) => [
           e,
           {
-            why: "You have been told. You hear again when it is fixed or the cause changes.",
+            why:
+              "You have been told. You hear again when it is fixed, the cause changes" +
+              (x.about.size ? " or it gets worse: " + worse.next : "") +
+              ".",
             ...(!x.once && {
               what: "Otherwise there is a reminder at",
               next: now + DAY,
@@ -324,7 +384,7 @@ function decide(x, all, waiting, mates, route, now, holds) {
     const news = x.facts.filter((f) => !heard.has(f)),
       // The last word was that a job waiting this long would be reported. That comes before any spacing.
       promised =
-        last?.event === "ended" && x.waited >= x.patience && now >= after;
+        last?.event === "ended" && x.waited >= x.patience && now >= pause;
     if (news.length) {
       const wider = i.kind === "undispatched" && heard.has("hold"),
         added = [...news, ...(x.extra || []).filter((f) => !heard.has(f))]
@@ -365,7 +425,17 @@ function decide(x, all, waiting, mates, route, now, holds) {
       return {
         why: "You heard that this had gone quiet. A new job is waiting on it now, which can still sort itself out.",
         what: "If it does not, Relay tells you at",
-        next: Math.max(now + x.patience - x.waited, after),
+        next: Math.max(now + x.patience - x.waited, pause),
+        gone: GONE.untrue,
+      };
+    }
+    if (!x.once && worse.worse) {
+      if (now >= worse.due)
+        return say("worse", { grown: worse.more, before: worse.was });
+      return {
+        why: "You have been told, and it has got worse since. Relay leaves longer gaps between messages about one problem.",
+        what: "If it is still worse then, you hear at",
+        next: worse.due,
         gone: GONE.untrue,
       };
     }
@@ -426,7 +496,7 @@ function decide(x, all, waiting, mates, route, now, holds) {
         ...unheard,
         ...(x.about.watching && {
           patience: x.patience,
-          after,
+          pause: after > now + x.patience ? after : 0,
           holds,
         }),
       },
@@ -728,7 +798,7 @@ function render(channel, delivery, now) {
         "Content-Type": "text/plain; charset=utf-8",
         Title: "=?UTF-8?B?" + Buffer.from(m.title).toString("base64") + "?=",
         Priority:
-          ["opened", "changed"].includes(m.event) ||
+          ["opened", "changed", "worse"].includes(m.event) ||
           (m.event === "plan" && m.plan.notice !== "restored")
             ? "high"
             : "default",

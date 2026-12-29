@@ -9,7 +9,16 @@ import { auth, limiter, tidy } from "./auth.mjs";
 import { addMonth, billing, plan } from "./billing.mjs";
 import { Refused, parse, record, snapshot } from "./observations.mjs";
 import { history, ranges } from "./history.mjs";
-import { defaults, evaluate, pressing, settings } from "./incidents.mjs";
+import {
+  defaults,
+  evaluate,
+  limits,
+  noteChange,
+  pressing,
+  setLine,
+  settings,
+} from "./incidents.mjs";
+import { fit, listed } from "../lib/diagnosis.js";
 import { deliver, kinds, reschedule, secret, validate } from "./notify.mjs";
 import { summarise, tell } from "./notices.mjs";
 import { folder, mailer, reason, smtp, smtpSettings } from "./mail.mjs";
@@ -526,7 +535,55 @@ export function createRelay({
           "SELECT * FROM collectors WHERE workspace = ? AND revoked IS NULL ORDER BY created",
           ws,
         ),
-      entitled = bills.entitled(sub);
+      entitled = bills.entitled(sub),
+      prefs = settings(db, ws);
+    // Says that a runner is meant to sit idle, or takes that back. What it passes over right now is what it is kept from.
+    const keepIdle = ([source, repo, name], on) => {
+      const r = db.get(
+        "SELECT * FROM runners WHERE workspace = ? AND source = ? AND repo = ? AND name = ? AND gone IS NULL",
+        ws,
+        source,
+        repo,
+        name,
+      );
+      // Only a runner that several repositories share can be kept from some of them.
+      if (!r || r.repo || !!r.kept === on) return false;
+      const one = { ...r, labels: JSON.parse(r.labels) },
+        not = (snapshot(db, ws, now).queued || [])
+          .filter((j) => fit(j, one))
+          .map((j) => j.repo);
+      db.run(
+        "UPDATE runners SET kept = ? WHERE workspace = ? AND source = ? AND repo = ? AND name = ?",
+        on ? JSON.stringify({ at: now, not: [...new Set(not)] }) : null,
+        ws,
+        source,
+        repo,
+        name,
+      );
+      noteChange(
+        db,
+        ws,
+        now,
+        name + (on ? " is meant to stay idle" : " should take any job again"),
+      );
+      return true;
+    };
+    const minutesOf = (v) =>
+      /^\d{1,4}$/.test(v || "") && v >= 2 && v <= 1440 ? Number(v) : null;
+    const lineChange = (key, minutes) => {
+      setLine(db, ws, key, { minutes, by: "you", at: now });
+      noteChange(
+        db,
+        ws,
+        now,
+        minutes
+          ? "Waits of up to " +
+              minutes +
+              " minutes are normal for " +
+              view.lineName(key)
+          : view.lineName(key) + " follows the general waiting limit again",
+      );
+    };
     switch (route) {
       case "POST /signout":
         accounts.close(me.hash);
@@ -536,8 +593,9 @@ export function createRelay({
         return data({
           ...snapshot(db, ws, now),
           now,
-          limit: settings(db, ws).longWait * 60000,
-          stall: settings(db, ws).stall * 60000,
+          limit: prefs.longWait * 60000,
+          limits: limits(prefs),
+          stall: prefs.stall * 60000,
           open: openCount(),
           paused: !entitled,
           connected: collectors().length,
@@ -605,6 +663,13 @@ export function createRelay({
               "SELECT count(*) n FROM channels WHERE workspace = ?",
               ws,
             ).n,
+            prefs,
+            idle: db
+              .all(
+                "SELECT name FROM runners WHERE workspace = ? AND kept IS NOT NULL AND gone IS NULL ORDER BY name",
+                ws,
+              )
+              .map((r) => r.name),
           }),
         );
       case "GET /settings":
@@ -615,9 +680,9 @@ export function createRelay({
               "SELECT * FROM channels WHERE workspace = ? ORDER BY created",
               ws,
             ),
-            prefs: settings(db, ws),
+            prefs,
             runners: db.all(
-              "SELECT source, repo, name, model FROM runners WHERE workspace = ? AND gone IS NULL ORDER BY name",
+              "SELECT source, repo, name, model, kept FROM runners WHERE workspace = ? AND gone IS NULL AND ephemeral = 0 ORDER BY name",
               ws,
             ),
             sub,
@@ -631,7 +696,7 @@ export function createRelay({
           return Number.isInteger(v) && v >= min && v <= max ? v : null;
         };
         const next = {
-          ...settings(db, ws),
+          ...prefs,
           longWait: n("longWait", 2, 1440),
           stall: n("stall", 10, 7200),
           silence: n("silence", 5, 1440),
@@ -651,6 +716,16 @@ export function createRelay({
             JSON.stringify(next),
             ws,
           );
+          if (next.longWait !== prefs.longWait)
+            noteChange(
+              db,
+              ws,
+              now,
+              "Long waits are reported after " +
+                next.longWait +
+                " minutes, was " +
+                prefs.longWait,
+            );
           look(ws);
           flash("Alert rules saved.");
         }
@@ -681,7 +756,7 @@ export function createRelay({
           db.run(
             "UPDATE workspaces SET settings = ? WHERE id = ?",
             JSON.stringify({
-              ...settings(db, ws),
+              ...prefs,
               quiet,
               weekly: form.weekly === "1",
             }),
@@ -804,7 +879,8 @@ export function createRelay({
         }
         return go("/settings#alerts");
       case "POST /runners": {
-        const allowed = new Set(view.models.map(([k]) => k));
+        const allowed = new Set(view.models.map(([k]) => k)),
+          moved = [];
         db.tx(() => {
           for (let i = 0; form["k" + i] && i < 1000; i++) {
             let key;
@@ -818,17 +894,61 @@ export function createRelay({
               key.length === 3 &&
               key.every((x) => typeof x === "string") &&
               allowed.has(form["m" + i])
-            )
+            ) {
+              // An unticked box sends nothing, so the form says that it had boxes.
+              if (form.idle && keepIdle(key, form["i" + i] === "1"))
+                moved.push(
+                  key[2] +
+                    (form["i" + i] === "1"
+                      ? " is meant to stay idle"
+                      : " should take any job again"),
+                );
               db.run(
                 "UPDATE runners SET model = ? WHERE workspace = ? AND source = ? AND repo = ? AND name = ?",
                 form["m" + i],
                 ws,
                 ...key,
               );
+            }
           }
         });
-        flash("Runner pictures saved.");
+        if (moved.length) refresh();
+        flash(["Runners saved", ...moved].join(". ") + ".");
         return go("/settings#runners");
+      }
+      // One tap from the queue, which reloads itself. Without JavaScript it lands in Settings.
+      case "POST /runners/idle": {
+        let key;
+        try {
+          key = JSON.parse(form.key);
+        } catch {}
+        const good =
+            Array.isArray(key) &&
+            key.length === 3 &&
+            key.every((x) => typeof x === "string"),
+          done = good && keepIdle(key, form.on === "1");
+        if (done) refresh();
+        if (/json/.test(req.headers.accept || "")) return data({ ok: done });
+        flash(done ? "Saved." : "Nothing changed.", !done);
+        return go("/settings#runners");
+      }
+      case "POST /lines": {
+        const lines = Object.entries(prefs.lines),
+          next = lines.map(([key, x], i) => {
+            const v = String(form["v" + i] ?? "").trim();
+            return form["l" + i] === key
+              ? [key, x, v ? minutesOf(v) : null, !v || minutesOf(v) != null]
+              : [key, x, x.minutes, true];
+          });
+        if (next.some(([, , , fine]) => !fine))
+          flash("Use whole minutes from 2 to 1440. Nothing was saved.", true);
+        else {
+          for (const [key, x, minutes] of next)
+            if (minutes !== x.minutes) lineChange(key, minutes);
+          refresh();
+          flash("Normal waits saved.");
+        }
+        return go("/settings#normal");
       }
       case "POST /changes": {
         const title = String(form.title || "")
@@ -1034,6 +1154,7 @@ export function createRelay({
                 "SELECT id, kind FROM channels WHERE workspace = ? ORDER BY created",
                 ws,
               ),
+              prefs,
             ),
           );
         if (route.startsWith("POST") && ["mute", "unmute"].includes(action)) {
@@ -1043,6 +1164,42 @@ export function createRelay({
             ws,
             id,
           );
+          // What the page promises next follows the button straight away, not the next reading.
+          refresh();
+          return go("/alerts/" + id);
+        }
+        const s = JSON.parse(i.subject);
+        if (route.startsWith("POST") && action === "idle") {
+          const names = Object.entries(s.deaf || {})
+            .filter(([key]) => {
+              const [source, name, more] = key.split("|");
+              return !more && keepIdle([source, "", name], true);
+            })
+            .map(([, name]) => name);
+          if (names.length) refresh();
+          flash(
+            names.length
+              ? listed(names, 6) +
+                  (names.length === 1 ? " is" : " are") +
+                  " meant to stay idle. You can change that in Settings, under Runners."
+              : "Nothing changed. That runner is gone, or was marked already.",
+            !names.length,
+          );
+          return go("/alerts/" + id);
+        }
+        if (route.startsWith("POST") && action === "normal" && s.pool) {
+          const minutes = minutesOf(form.minutes);
+          if (minutes == null)
+            flash("Use whole minutes from 2 to 1440. Nothing was saved.", true);
+          else {
+            lineChange(s.source + ":" + s.pool, minutes);
+            refresh();
+            flash(
+              "Saved. Relay now treats up to " +
+                minutes +
+                " minutes as normal for this line. You can change that in Settings, under Normal waits.",
+            );
+          }
           return go("/alerts/" + id);
         }
       } else if (route.startsWith("POST")) {

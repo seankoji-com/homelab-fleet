@@ -62,6 +62,104 @@ const data = snapshot(
   now,
 );
 assert.equal(data.queued.length, LONG);
+// The states where the page could sound surer than its data. `feed` is what the collector would have sent.
+const at = Date.UTC(2026, 11, 30, 3, 0),
+  waits = (id, minutes, more) =>
+    job(id, { created: at - minutes * 60000, seen: at, ...more }),
+  readings = (n) =>
+    Array.from({ length: n }, (_, i) => [
+      at - (n - 1 - i) * 75000,
+      1,
+      0,
+      3,
+      names.map((name) => [name, false]),
+    ]),
+  feed = (list, fleet, samples, more = {}) => ({
+    ...snapshot(
+      { jobs: list, checked: { orchard: at }, repos: ["orchard"], samples },
+      fleet,
+      at,
+    ),
+    ...more,
+  }),
+  free = fleet.map((r) => ({ ...r, busy: false })),
+  only = ["arm", "gpu", "win"].map((l, i) =>
+    waits(30 + i, 190 - i * 40, { labels: ["self-hosted", l] }),
+  ),
+  honest = {
+    // 14 of 40 repositories in the last three minutes, and nothing failed. That is how rotation normally looks.
+    "rotating-quiet": [
+      feed([], free, readings(700), { coverage: 14, total: 40 }),
+      /^None seen waiting\. 14 of 40 repositories checked\./,
+      /None seen in the 14 repositories just checked\. The other 26 are read in turn\./,
+      /Keeping up|Nothing waiting|No job is waiting/,
+    ],
+    "rotating-moving": [
+      feed(
+        [waits(1, 1)],
+        fleet.map((r) => ({ ...r, busy: true })),
+        readings(700),
+        {
+          coverage: 14,
+          total: 40,
+        },
+      ),
+      /^At least 1 waiting, oldest 1m .*None seen falling behind\. 14 of 40/,
+      /The others are read in turn, so a job there may not show yet/,
+      /not falling behind/,
+    ],
+    // What was seen to be broken stays as plain as before.
+    "rotating-stuck": [
+      feed(only, free, readings(700), { coverage: 14, total: 40 }),
+      /^At least 3 waiting, oldest 3h 10m\. None can start\./,
+      /No runner has arm/,
+      /checked\. The other/,
+    ],
+    "rotating-offline": [
+      feed(
+        [],
+        free.map((r) => ({ ...r, status: "offline" })),
+        readings(700),
+        {
+          coverage: 14,
+          total: 40,
+        },
+      ),
+      /^None seen waiting\. No runner is online\./,
+      /The next job will wait/,
+      /Keeping up/,
+    ],
+    "partial-behind": [
+      feed(
+        [waits(1, 40), waits(2, 30)],
+        fleet.map((r) => ({ ...r, busy: true })),
+        readings(700),
+        { incomplete: true },
+      ),
+      /^At least 2 waiting, oldest 40m .*Not keeping up\./,
+      /More jobs may be waiting/,
+      /The check is incomplete/,
+    ],
+    "all-checked": [
+      feed([], free, readings(700)),
+      /^Nothing waiting\. Keeping up\./,
+      /No job is waiting for a runner\..*Busy 0% of the last day/,
+      /None seen/,
+    ],
+    // Three readings are about four minutes, which is neither a day nor proof that a runner sits idle.
+    "thin-history": [
+      feed([waits(1, 26)], free, readings(3)),
+      /^1 waiting, oldest 26m .*A matching runner looks free\./,
+      /looks free, but this has not started.*Busy 0% of 3 readings so far/,
+      /last day|can’t start/,
+    ],
+    "other-states": [
+      feed([], free, readings(700), { other: 3 }),
+      /^Nothing waiting\. Keeping up\./,
+      /3 more jobs are in another GitHub state, such as waiting for approval/,
+      /None seen/,
+    ],
+  };
 const b = await chromium.launch({
   headless: true,
   executablePath:
@@ -93,6 +191,77 @@ try {
           : r.abort(),
     );
     p.setDefaultTimeout(5000);
+    if (width === 1440 || width === 390) {
+      // Opened from another time zone on purpose.
+      const c = await b.newContext({
+          viewport: { width, height: width === 390 ? 844 : 900 },
+          reducedMotion: "reduce",
+          timezoneId: "America/New_York",
+          locale: "en-US",
+        }),
+        q = await c.newPage(),
+        body = readFileSync("lib/live.html", "utf8")
+          .replace(
+            "<!-- config -->",
+            '<script>window.RELAY = { org: "example-org" };</script>',
+          )
+          .replace("<!-- hardware -->", () =>
+            readFileSync("lib/hardware.html", "utf8"),
+          );
+      let now;
+      q.on("pageerror", (e) => errors.push(e.message));
+      q.setDefaultTimeout(5000);
+      await q.clock.setFixedTime(at + 4000);
+      await q.route("**/*", (r) =>
+        r.request().url().endsWith("/fleet")
+          ? r.fulfill({ json: now })
+          : r.request().url() === "https://relay.example.invalid/"
+            ? r.fulfill({ contentType: "text/html", body })
+            : r.abort(),
+      );
+      for (const [name, [d, headline, says, never]] of Object.entries(honest)) {
+        now = d;
+        await q.goto("https://relay.example.invalid/");
+        await q.locator("#summary p").first().waitFor();
+        await q.waitForTimeout(120);
+        const words = (await q.locator("#view").innerText()).replace(
+          /\s+/g,
+          " ",
+        );
+        assert.match(words, headline, name);
+        assert.match(words, says, name);
+        assert.doesNotMatch(words, never, name);
+        assert.equal(
+          await q.evaluate(
+            () => document.documentElement.scrollWidth - innerWidth,
+          ),
+          0,
+        );
+        await q.screenshot({
+          path: out + "/honest-" + width + "-" + name + ".png",
+        });
+        if (name === "rotating-stuck") {
+          const y = await q
+            .locator("#queue .row")
+            .first()
+            .evaluate((e) => Math.round(e.getBoundingClientRect().bottom));
+          console.log(width, "first job ends at", y, "px");
+          assert.ok(
+            y < (width === 390 ? 844 : 900),
+            "the queue starts on the first screen",
+          );
+          await q.keyboard.press("v");
+          const job = (await q.locator("#detail").innerText()).replace(
+            /\s+/g,
+            " ",
+          );
+          assert.match(job, /Created 10:50 AEDT, waiting 3h 10m/);
+          assert.match(job, /Approvals and earlier jobs can hold it back/);
+          await q.screenshot({ path: out + "/honest-" + width + "-job.png" });
+        }
+      }
+      await c.close();
+    }
     await p.goto("https://relay.example.invalid/");
     await p.waitForTimeout(240);
     assert.deepEqual(errors, []);

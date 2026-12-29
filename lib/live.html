@@ -457,6 +457,15 @@
       text-decoration: underline;
       font-weight: 560;
     }
+    @media (max-width: 839px) {
+      .wide {
+        display: none;
+      }
+    }
+    .act .aside {
+      margin-top: 0;
+      color: var(--haze);
+    }
     .act .go {
       max-width: 100%;
       overflow: hidden;
@@ -1325,6 +1334,15 @@
     const reaches = (j, r) =>
       (!r.repo || r.repo === j.repo) && (!r.source || r.source === j.source);
     const fit = (j, r) => reaches(j, r) && j.labels.every((l) => has(r, l));
+    // A runner the household keeps for certain work is only expected to take jobs from repositories it has worked for,
+    // unless nothing else could ever run the job. So keeping one hides nothing that only it can fix.
+    const expected = (j, r) => !r.kept || r.serves.includes(j.repo);
+    const takes = (j, r, all) =>
+      fit(j, r) &&
+      (expected(j, r) ||
+        !all.some((x) => x !== r && !spent(x) && fit(j, x) && expected(j, x)));
+    // A runner that was created for one job. Once it is busy it takes no other, and once it is offline it stays away.
+    const spent = (r) => !!r.oneoff && (r.busy || !online(r));
     // The registration that ran a job. If two could have, only GitHub's own runner number can settle it.
     function hostOf(j, runners) {
       if (!j.runner) return undefined;
@@ -1342,6 +1360,20 @@
             .sort(),
         ),
       ].join(" + ") || "any self-hosted";
+    // The line a job waits in: its account and the labels it asks for.
+    const lineKey = (j) => (j.source || "") + ":" + poolOf(j);
+    // How many jobs wait in the same line, counted once per reading.
+    const counted = new WeakMap();
+    function inSameLine(j, queued) {
+      if (!counted.has(queued)) {
+        const n = {};
+        for (const o of queued) n[lineKey(o)] = (n[lineKey(o)] || 0) + 1;
+        counted.set(queued, n);
+      }
+      return counted.get(queued)[lineKey(j)];
+    }
+    // How long a wait has to be before it counts as long. One line can have its own.
+    const limitOf = (j, d, limit) => d.limits?.[lineKey(j)] ?? limit;
     // Every GitHub runner has self-hosted, so naming it only hides the label that matters.
     const quoted = (labels) => {
       const own = labels.filter((l) => l.toLowerCase() !== "self-hosted");
@@ -1351,12 +1383,21 @@
       );
     };
 
+    // The labels that set a line apart. Platform labels say little, unless there is nothing else.
+    const platforms = ["linux", "macos", "windows", "x64", "arm64", "arm"];
+    const special = (labels) => {
+      const own = labels.filter(
+        (l) => !["self-hosted", ...platforms].includes(l.toLowerCase()),
+      );
+      return own.length ? own : labels;
+    };
+
     // Oldest first, one job per runner, even when label pools overlap.
-    function assign(jobs, runners) {
+    function assign(jobs, runners, all = runners) {
       const held = new Map();
       const take = (j, seen) => {
         for (const r of runners) {
-          if (seen.has(r) || !fit(j, r)) continue;
+          if (seen.has(r) || !takes(j, r, all)) continue;
           seen.add(r);
           if (!held.has(r) || take(held.get(r), seen)) {
             held.set(r, j);
@@ -1383,25 +1424,48 @@
           r.repo +
           " (its log is in the runner’s `_diag` folder)"
         : "check in GitHub that the runner group allows this repository";
-    // How to get an idle runner to take jobs again, whatever it is that stops it.
-    const wake = (r) =>
-      "check that its service is still listening (its log is in the runner’s `_diag` folder)" +
-      (r.repo ? "" : ", and in GitHub that its runner group allows these jobs");
+    // How to get an idle runner to take jobs again. A service that stopped listening is the likelier fault, so it is first.
+    const wake = (r, name) =>
+      "On " +
+      name +
+      ", check that its service is still listening" +
+      (r.repo ? " for " + r.repo : "") +
+      " (its log is in the runner’s `_diag` folder). " +
+      (r.repo
+        ? "Then check in GitHub for a required approval or a concurrency limit."
+        : "If it is, check in GitHub that its runner group allows this repository, then approvals and concurrency limits.");
     const refusal = (names, jobs, max = 4) =>
       listed(names, max) +
       (names.length === 1 ? " is idle but has" : " are idle but have") +
       " not taken " +
       (jobs === 1 ? "this job" : jobs + " jobs");
+    // The private view has readings a minute or so apart and no start times. This is how long they have shown a runner.
+    function watched(r, d, at) {
+      const [worked, readings] = d.totals?.[runnerKey(r)] || [0, 0],
+        times = (d.samples || []).map((s) => s[0]);
+      return {
+        worked,
+        readings,
+        ms: readings
+          ? Math.max(
+              times.length ? at - (times.at(-readings) ?? times[0]) : 0,
+              readings * 60000,
+            )
+          : 0,
+      };
+    }
+    // Half a day of readings. Fewer of them say nothing about "the last day".
+    const HALFDAY = 576;
     // How long this runner has been free while the job waited, once that is long enough to mean something.
-    // Without a start time, readings can still show that a runner was never busy.
+    // Without a start time, a quarter of an hour of readings can still show that a runner was never busy.
     function passedOver(j, r, d, at) {
       if (r.since) {
         const free = at - Math.max(r.since, j.created);
         return free > grace ? { free } : null;
       }
-      const [worked, readings] = d.totals?.[runnerKey(r)] || [];
-      return at - j.created > grace && worked === 0 && readings >= 3
-        ? { free: null }
+      const { worked, readings, ms } = watched(r, d, at);
+      return at - j.created > grace && !worked && ms >= 900000
+        ? { free: null, readings }
         : null;
     }
     // Runners that sit idle while a job they could run waits. They are not spare capacity, and nothing is
@@ -1412,22 +1476,39 @@
           (r) =>
             online(r) &&
             !r.busy &&
-            d.queued.some((j) => fit(j, r) && passedOver(j, r, d, at)),
+            d.queued.some((j) => takes(j, r, d.runners) && passedOver(j, r, d, at)),
         ),
       );
 
     // Why one waiting job has not started, and what would change that.
     function explain(j, d, at, slots, deaf = notTaking(d, at)) {
       const wait = at - j.created,
-        matches = d.runners.filter((r) => fit(j, r)),
+        matches = d.runners.filter((r) => takes(j, r, d.runners) && !spent(r)),
+        // Idle, with the right labels, and kept for something else.
+        aside = d.runners.filter(
+          (r) =>
+            r.kept && online(r) && !r.busy && fit(j, r) && !takes(j, r, d.runners),
+        ),
+        kept = aside.length
+          ? " " +
+            listed(aside.map((r) => r.name)) +
+            (aside.length === 1 ? " has" : " have") +
+            " the labels too, but you keep " +
+            (aside.length === 1 ? "it" : "them") +
+            " for other work."
+          : "",
+        // Runners like this are created when a job asks for them, so having none is normal for a while.
+        made = (d.demand || []).find((p) => fit(j, p)),
         up = matches.filter(online),
         idle = up.filter((r) => !r.busy),
         down = matches.filter((r) => !online(r)),
         known = [...d.runners, ...(d.gone || [])],
         name = (list) => listed(list.map((r) => called(r, known))),
-        near = d.runners.filter((r) => reaches(j, r)),
+        near = d.runners.filter((r) => reaches(j, r) && !r.oneoff),
         // Where a problem applies: one repository if its runners are registered there, otherwise the account.
         scope = near.some((r) => r.repo) ? j.repo : j.source || "";
+      // One machine that registers again under its own name after each job can still simply be off.
+      if (made && !up.length && !down.some((r) => r.ephemeral)) return onDemand();
       if (!matches.length) {
         const absent = j.labels.filter((l) => !near.some((r) => has(r, l))),
           // Another repository's runner has the label, so "no runner has it" would be wrong.
@@ -1534,7 +1615,7 @@
             (down.length === 1
               ? " is offline and is the only match"
               : " are offline. Nothing else matches"),
-          why: "Only " + name(down) + " can run " + quoted(j.labels) + ".",
+          why: "Only " + name(down) + " can run " + quoted(j.labels) + "." + kept,
           todo:
             "Wake " +
             (down.length === 1 ? "the machine" : "one of them") +
@@ -1555,14 +1636,14 @@
           passed = passedOver(j, host, d, at),
           others = stuck.filter((r) => r !== host && passedOver(j, r, d, at));
         if (passed) {
-          const names = behind
-            ? [host, ...others].map((r) => called(r, known))
-            : [hostName];
+          const all = behind ? [host, ...others] : [host],
+            names = all.map((r) => called(r, known)),
+            queue = able.length ? inLine() : null;
           return {
             kind: "undispatched",
             // With a working runner beside it the job is only in line. The idle runner is still a problem.
-            blocked: !able.length,
-            ...(able.length && { queue: inLine() }),
+            blocked: !queue,
+            ...(queue && { queue }),
             wait,
             scope,
             runners: idle.map(runnerKey),
@@ -1570,32 +1651,39 @@
             slot: runnerKey(host),
             slotName: hostName,
             names,
+            deaf: [host, ...others].map(runnerKey),
             own: !!host.repo,
             free: passed.free,
-            group: "undispatched:" + scope + ":" + poolOf(j),
+            group: "undispatched:" + runnerKey(host),
             title: refusal(names, 1),
             why:
               "The labels match and " +
               hostName +
               (passed.free == null
-                ? " was not busy in any reading from the last day. GitHub may be holding the job back."
-                : " has been free for " +
-                  duration(passed.free) +
-                  ". GitHub may be holding the job back, or the runner may have stopped listening.") +
+                ? " was not busy in any reading " +
+                  (passed.readings >= HALFDAY
+                    ? "from the last day. "
+                    : "so far, " + passed.readings + " in all. ")
+                : " has been free for " + duration(passed.free) + ". ") +
+              "The runner may have stopped listening, or GitHub may be holding the job back." +
               (others.length
                 ? " " +
                   name(others) +
                   (others.length === 1 ? " has" : " have") +
                   " not taken it either."
                 : "") +
-              (able.length
-                ? " " + name(able) + " can still take it when free."
-                : ""),
-            todo: host.repo
-              ? "On the machine, " +
-                access(host) +
-                ". Then check in GitHub for a required approval or a concurrency limit."
-              : "In GitHub, check that the runner group allows this repository, then check approvals and concurrency limits.",
+              (queue
+                ? " " + name(able) + " can still take it when free. " + queue.pace
+                : "") +
+              (host.kept
+                ? " You keep " +
+                  hostName +
+                  " for certain jobs, but nothing else can run this one."
+                : kept),
+            todo:
+              wake(host, hostName) +
+              (down.length ? " Then bring " + name(down) + " back:" : ""),
+            command: down.length ? restart(down[0]) : "",
           };
         }
         const soon = host.since || wait <= grace;
@@ -1606,7 +1694,11 @@
           scope,
           runners: idle.map(runnerKey),
           group: "ready:" + runnerKey(host),
-          title: hostName + " is idle and can take this",
+          // Nothing shows how long it has been free, only that the job has waited longer than a free runner needs.
+          unsure: !soon,
+          title: soon
+            ? hostName + " is idle and can take this"
+            : hostName + " looks free, but this has not started",
           why: !soon
             ? "It has already waited " +
               duration(wait) +
@@ -1617,10 +1709,74 @@
               ? hostName +
                 " has not taken an older job, so this one may be held back too."
               : "It should start shortly. If it does not, " + access(host) + ".",
-          todo: soon ? "" : "If it does not start soon, " + access(host) + ".",
+          todo: soon ? "" : wake(host, hostName),
         };
       }
       return inLine();
+
+      // No runner is registered for this job, because one is created for it. That is only a problem once it takes too long.
+      function onDemand() {
+        const { usual } = made,
+          patience =
+            usual == null ? 600000 : Math.min(900000, Math.max(300000, usual * 2)),
+          working = d.runners.filter((r) => r.oneoff && r.busy && fit(j, r)),
+          named = quoted(special(j.labels)),
+          them = "Runners with " + named,
+          created =
+            them +
+            " are created when a job needs one" +
+            (usual == null
+              ? "."
+              : ", and usually start within " + roughly(usual) + "."),
+          base = { wait, scope, runners: working.map(runnerKey), made };
+        if (wait <= patience)
+          return {
+            ...base,
+            kind: "starting",
+            blocked: false,
+            group: "starting:" + scope + ":" + poolOf(j),
+            title: "A runner should be created for this",
+            why: created,
+            todo: "",
+          };
+        if (working.length)
+          return {
+            ...base,
+            kind: "busy",
+            blocked: false,
+            deaf: [],
+            pool: "these runners",
+            group: "busy:" + scope + ":" + poolOf(j),
+            title:
+              (working.length > 2
+                ? working.length + " runners are"
+                : name(working) + (working.length === 1 ? " is" : " are")) +
+              " busy, and no new one has started",
+            why:
+              created +
+              " Each takes one job. Whatever creates them may be at its maximum.",
+            todo: "Wait, or raise the maximum number of runners where they are created.",
+            command: "",
+          };
+        return {
+          ...base,
+          kind: "unmatched",
+          blocked: true,
+          group: "demand:" + scope + ":" + poolOf(j),
+          title: "No runner with " + named + " has started",
+          why:
+            created +
+            " None has started for this job." +
+            (made.last
+              ? " The last one was " +
+                made.last.name +
+                ", " +
+                duration(at - made.last.at) +
+                " ago."
+              : ""),
+          todo: "Check whatever creates them: that it is running, can still sign in to GitHub and is not at its maximum.",
+        };
+      }
 
       // Waiting for a slot. More capacity is only worth suggesting when no matching runner sits idle.
       function inLine() {
@@ -1636,10 +1792,19 @@
               : name(list) + (list.length === 1 ? " is busy" : " are both busy"),
           // Every idle match has been passing jobs over, so the line moves only as fast as the others.
           short = stuck.length > 0 && stuck.length === idle.length,
-          is = stuck.length === 1 ? " is" : " are";
+          is = stuck.length === 1 ? " is" : " are",
+          pace = next
+            ? "The next slot usually opens within " + roughly(next) + "."
+            : left.length
+              ? "The job ahead has already run past its usual time."
+              : "There is not enough history to say when a slot opens.";
         return {
           kind: "busy",
           blocked: false,
+          // Idle matches that take nothing. They are the thing to fix, whatever else the line waits for.
+          deaf: stuck.map(runnerKey),
+          names: stuck.map((r) => called(r, known)),
+          pace,
           wait,
           scope,
           runners: up.map(runnerKey),
@@ -1660,11 +1825,8 @@
                 " too, and may take " +
                 (idle.length === 1 ? "it" : "them") +
                 " first."
-              : next
-                ? "The next slot usually opens within " + roughly(next) + "."
-                : left.length
-                  ? "The job ahead has already run past its usual time."
-                  : "There is not enough history to say when a slot opens.") +
+              : pace) +
+            kept +
             (down.length
               ? " " +
                 name(down) +
@@ -1675,18 +1837,64 @@
           todo: stuck.length
             ? "Get " +
               name(stuck) +
-              " taking jobs again before you add a runner: " +
-              wake(stuck[0]) +
-              "." +
+              " taking jobs again before you add a runner. " +
+              wake(stuck[0], called(stuck[0], known)) +
               (down.length ? " Then bring " + name(down) + " back:" : "")
             : down.length
               ? "Bring " + name(down) + " back to clear this faster:"
               : idle.length
                 ? "Nothing to add yet. An idle runner should take an older job within a few minutes."
-                : "Wait, or add another runner with " + quoted(j.labels) + ".",
+                : more(),
           command: down.length ? restart(down[0]) : "",
         };
+        // More hardware helps runners that are always busy. It does little for a burst on runners that mostly idle.
+        function more() {
+          const day = up.map(
+              (r) => (r.first && d.totals?.[runnerKey(r)]) || [0, 0],
+            ),
+            sum = (i) => day.reduce((n, t) => n + t[i], 0),
+            load = day.every((t) => t[1] >= 21600000)
+              ? Math.round((100 * sum(0)) / sum(1))
+              : null,
+            // A long line or a long wait is no passing burst, however quiet the day was before it.
+            small = wait < 1800000 && inSameLine(j, d.queued) <= 4 * up.length,
+            these = up.length === 1 ? name(up) + " was" : "These runners were",
+            another = "another runner with " + quoted(j.labels);
+          return load != null && load < 30 && small
+            ? these +
+                " busy only " +
+                load +
+                "% of the last day, so this looks like a burst. Wait for it to clear, or spread the jobs out. A" +
+                another.slice(1) +
+                " would only shorten bursts."
+            : load >= 60
+              ? these +
+                " busy " +
+                load +
+                "% of the last day. Add " +
+                another +
+                ", or run fewer jobs."
+              : "Wait, or add " + another + ".";
+        }
       }
+    }
+
+    // Jobs behind an idle runner that takes nothing are one problem, whatever labels they ask for. Runners that share a job
+    // share a card, so nobody gets two sets of instructions for one machine.
+    function gather(causes) {
+      const held = causes.filter((x) => x.deaf?.length),
+        sets = [];
+      for (const { deaf } of held) {
+        const all = new Set(deaf);
+        for (const s of sets.filter((s) => deaf.some((k) => s.has(k)))) {
+          s.forEach((k) => all.add(k));
+          sets.splice(sets.indexOf(s), 1);
+        }
+        sets.push(all);
+      }
+      for (const x of held)
+        x.group =
+          "undispatched:" + [...sets.find((s) => s.has(x.deaf[0]))].sort()[0];
     }
 
     // Age order among jobs that want the same runners. GitHub does not promise to follow it, so this is never a start time.
@@ -1728,9 +1936,16 @@
 
     // An empty queue is only good news if the next job has somewhere to run.
     function readiness(d) {
-      const up = d.runners.filter(online),
-        down = d.runners.filter((r) => r.status === "offline"),
+      const lasting = d.runners.filter((r) => !r.oneoff),
+        up = lasting.filter(online),
+        down = lasting.filter((r) => r.status === "offline"),
         name = (r) => called(r, d.runners);
+      if (!lasting.length && d.demand?.length)
+        return {
+          state: "clear",
+          verdict: "No runner is needed now.",
+          hint: "Runners here are created when a job asks for one, so having none in between is normal.",
+        };
       if (!d.runners.length)
         return {
           state: "none",
@@ -1749,6 +1964,7 @@
           command: down.length === 1 ? restart(down[0]) : "",
         };
       const covers = (o, r) =>
+        !o.kept &&
         (!o.repo || o.repo === r.repo) &&
         (o.source || "") === (r.source || "") &&
         r.labels.every((l) => has(o, l));
@@ -1778,11 +1994,24 @@
           command: restart(r),
         };
       }
-      if (up.every((r) => r.busy))
+      const open = up.filter((r) => !r.kept),
+        spare = up.filter((r) => r.kept && !r.busy);
+      if ((open.length ? open : up).every((r) => r.busy))
         return {
           state: "full",
-          verdict: "Every online runner is busy.",
-          hint: "The next job will wait for a slot.",
+          verdict: spare.length
+            ? "Every runner open to all jobs is busy."
+            : "Every online runner is busy.",
+          hint:
+            "The next job will wait for a slot." +
+            (spare.length
+              ? " " +
+                listed(spare.map(name)) +
+                (spare.length === 1 ? " is" : " are") +
+                " idle, but you keep " +
+                (spare.length === 1 ? "it" : "them") +
+                " for certain jobs."
+              : ""),
         };
       return { state: "clear", verdict: "Keeping up.", hint: "" };
     }
@@ -1799,12 +2028,15 @@
           runners: [runnerKey(r)],
           cost: at - (r.since || j.start),
           title: name + " went offline while running " + j.name,
-          why: "GitHub still lists the job as running on it.",
-          todo:
-            "Wake " +
-            name +
-            ". If the job does not resume, cancel it in GitHub and re-run.",
-          command: restart(r),
+          why:
+            "GitHub still lists the job as running on it." +
+            (r.oneoff ? " It was created for one job, so it won’t come back." : ""),
+          todo: r.oneoff
+            ? "Cancel the job in GitHub and re-run it. If this repeats, check why these runners stop early."
+            : "Wake " +
+              name +
+              ". If the job does not resume, cancel it in GitHub and re-run.",
+          command: r.oneoff ? "" : restart(r),
         };
       if (j.p95 ? ran > j.p95 * 1.5 && ran - j.p95 > 300000 : ran > limit)
         return {
@@ -1830,18 +2062,31 @@
       const slots = assign(
           d.queued,
           d.runners.filter((r) => online(r) && !r.busy),
+          d.runners,
         ),
+        over = (j) => at - j.created > limitOf(j, d, limit),
         deaf = notTaking(d, at),
         causes = new Map(
           d.queued.map((j) => [j.id, explain(j, d, at, slots, deaf)]),
         ),
         groups = new Map();
       rankInLine([...causes.values()]);
+      gather([...causes.values()]);
       const add = (x, j, oldest) => {
         const g = groups.get(x.group),
           cost = x.cost ?? oldest;
         if (g) {
           g.jobs.push(j);
+          // The job that an idle runner passed over explains the card better than those in line behind it.
+          if (g.kind === "busy" && x.kind === "undispatched")
+            Object.assign(g, {
+              ...x,
+              names: g.names,
+              jobs: g.jobs,
+              cost: g.cost,
+              blocked: g.blocked,
+            });
+          g.blocked ||= x.blocked;
           if (x.names) g.names = [...new Set([...g.names, ...x.names])];
           g.oldest = Math.max(g.oldest, oldest);
           g.cost += cost;
@@ -1860,9 +2105,12 @@
             "this repository",
             listed([...new Set(g.jobs.map((j) => j.repo))], 6),
           );
+          if (g.names.length > 1)
+            g.todo = g.todo.replace(/^On .+?, check/, "On each machine, check");
         }
+      for (const g of groups.values()) g.late = g.jobs.some(over);
       // Biggest cost first: job count times age. What never clears by itself counts five times a queue that is moving.
-      const weight = { slow: 1, busy: 1, ready: 0.2 },
+      const weight = { slow: 1, busy: 1, ready: 0.2, starting: 0.2 },
         actions = [...groups.values()].sort(
           (a, b) => b.cost * (weight[b.kind] ?? 5) - a.cost * (weight[a.kind] ?? 5),
         );
@@ -1874,7 +2122,11 @@
         longest = Math.max(0, ...queued.map((x) => x.wait)),
         behind =
           queued.length > 0 &&
-          (longest > limit || (delta > 0 && queued.length > 1 && longest > grace)),
+          (d.queued.some((j) => {
+            const x = causes.get(j.id);
+            return (x.kind === "busy" || x.queue) && over(j);
+          }) ||
+            (delta > 0 && queued.length > 1 && longest > grace)),
         oldest = d.queued.length
           ? at - Math.min(...d.queued.map((j) => j.created))
           : 0;
@@ -1894,9 +2146,11 @@
           ? "behind"
           : queued.length
             ? "busy"
-            : all.length
-              ? "ready"
-              : idle.state;
+            : all.some((x) => x.kind === "starting")
+              ? "starting"
+              : all.length
+                ? "ready"
+                : idle.state;
       const verdict =
         idle?.verdict ||
         {
@@ -1915,7 +2169,10 @@
             ".",
           behind: "Not keeping up.",
           busy: "Runners busy, not falling behind.",
-          ready: "A runner is free.",
+          starting: "Waiting for a runner to be created.",
+          ready: all.some((x) => x.unsure)
+            ? "A matching runner looks free."
+            : "A runner is free.",
         }[state];
       return {
         state,
@@ -1924,8 +2181,14 @@
         command: idle?.command || "",
         flow,
         causes,
-        // Runners that sit idle while jobs they could run wait.
+        // Runners that sit idle while jobs they could run wait, and how many jobs each of them has not taken.
         deaf,
+        missed: new Map(
+          [...deaf].map((r) => [
+            r,
+            Math.max(1, all.filter((x) => x.deaf?.includes(runnerKey(r))).length),
+          ]),
+        ),
         actions,
         blocked,
         behind,
@@ -1961,24 +2224,22 @@
       opener = "",
       skew = 0;
     const time = () => Date.now() + skew;
-    const clock = (t) => {
-      const same =
-        new Date(t).toDateString() === new Date(time()).toDateString();
-      return new Date(t).toLocaleString(undefined, {
-        hour: "2-digit",
-        minute: "2-digit",
-        ...(!same && { day: "numeric", month: "short" }),
-      });
-    };
-    const zone = () =>
-      new Date()
-        .toLocaleTimeString("en-AU", { timeZoneName: "short" })
-        .split(" ")
-        .at(-1);
+    // The private view keeps the owner's own time wherever it is opened, and says which. Households see their browser's.
+    const place = saas ? undefined : "en-AU",
+      home = saas ? {} : { timeZone: "Australia/Sydney" };
     const dated = (t) =>
-      new Date(t).toLocaleDateString(undefined, {
+      new Date(t).toLocaleDateString(place, {
         day: "numeric",
         month: "short",
+        ...home,
+      });
+    const clock = (t) =>
+      new Date(t).toLocaleString(place, {
+        hour: "2-digit",
+        minute: "2-digit",
+        ...(!saas && { hourCycle: "h23", timeZoneName: "short" }),
+        ...(dated(t) !== dated(time()) && { day: "numeric", month: "short" }),
+        ...home,
       });
     const repoName = (r) => (app.org ? app.org + "/" + r : r);
     const outcome = (j) =>
@@ -2044,6 +2305,7 @@
               " to " +
               Math.max(...samples.map((s) => s[2]))) +
           "."
+          + (saas ? "" : " Times are Sydney time.")
         : "No complete readings in the last hour.";
       el.setAttribute("aria-label", text);
       $("history-text").textContent = text;
@@ -2063,10 +2325,11 @@
         g.fillRect(24, Y(v), w - 50, 0.23);
       }
       const hour = (t) =>
-        new Date(t).toLocaleTimeString(undefined, {
+        new Date(t).toLocaleTimeString(place, {
           hour: "2-digit",
           minute: "2-digit",
           hour12: false,
+          ...home,
         });
       for (let k = 0; k <= 4; k += w < 420 ? 2 : 1) {
         let t = start + 900000 * k;
@@ -2235,9 +2498,14 @@
         unknown = d.runners.filter((r) => r.status === "unknown").length;
       const q = d.queued,
         partial = d.incomplete || d.sourceErrors > 0,
+        // Nothing failed, but the private collector reads quiet repositories in turn, so most were not looked at just now.
+        rotating = !saas && !partial && d.coverage < d.total,
         diag = diagnose(d, at, d.limit, d.stall),
         work = new Map(d.running.map((j) => [hostOf(j, d.runners), j])),
         accounts = new Set(d.runners.map((r) => r.source)).size,
+        // Jobs a runner is expected to take: not those it is kept from, and none once it has its only one.
+        able = (j, r) =>
+          takes(j, r, d.runners) && !(r.oneoff && (r.busy || !online(r))),
         belongs = (r) => r.repo || (accounts > 1 ? r.source : ""),
         chosen = [...q, ...d.running, ...d.recent].find(
           (j) => String(j.id) === selection,
@@ -2249,13 +2517,13 @@
         " ago";
       $("fresh").className = stale ? "coral" : "teal";
       const counts = q.length
-        ? (partial ? "At least " : "") +
+        ? (partial || rotating ? "At least " : "") +
           q.length +
           (stale ? (q.length === 1 ? " was" : " were") : "") +
           " waiting, oldest " +
           duration(diag.oldest) +
           "."
-        : partial
+        : partial || (rotating && d.coverage)
           ? "None seen waiting."
           : d.coverage
             ? stale
@@ -2263,22 +2531,29 @@
               : "Nothing waiting."
             : "";
       // An unfinished or old reading can support "this is stuck". It can never support "all is well".
-      const bad = diag.blocked || (diag.state === "dark" && d.listed),
+      const bad =
+          diag.blocked || diag.behind || (diag.state === "dark" && d.listed),
         known = !stale && (bad || (!partial && !!d.coverage));
       const verdict = d.paused
         ? "Collection is off."
         : stale
           ? "This was " + duration(lag) + " ago."
-          : known
-            ? diag.verdict
-            : "The check is incomplete.";
+          : !known
+            ? "The check is incomplete."
+            : rotating && ["clear", "busy"].includes(diag.state)
+              ? (diag.state === "busy" ? "None seen falling behind. " : "") +
+                d.coverage +
+                " of " +
+                d.total +
+                " repositories checked."
+              : diag.verdict;
       const mood =
         stale ||
         bad ||
         diag.state === "behind" ||
         (known && diag.state === "dark")
           ? "coral"
-          : !known || diag.state !== "clear"
+          : !known || rotating || diag.state !== "clear"
             ? "gold"
             : "teal";
       morph(
@@ -2339,9 +2614,17 @@
                   ? (d.sourceErrors
                       ? count(d.sourceErrors, "check") + " failed. "
                       : "") + "More jobs may be waiting."
-                  : "Quiet ones are checked in turn.") +
+                  : rotating
+                    ? "The others are read in turn, so a job there may not show yet."
+                    : "Quiet ones are checked in turn.") +
                 "</p>"
               : "") +
+          (d.other > 0
+            ? '<p class="note">' +
+              count(d.other, "more job") +
+              (d.other === 1 ? " is" : " are") +
+              " in another GitHub state, such as waiting for approval.</p>"
+            : "") +
           (d.silent?.length
             ? '<p class="coral">No recent reading for ' +
               esc(listed(d.silent)) +
@@ -2385,9 +2668,14 @@
           edge =
             a.kind === "ready"
               ? "teal"
-              : a.kind === "busy" && a.oldest < (d.limit || 900000)
+              : a.blocked === false && !a.late
                 ? "gold"
-                : "coral";
+                : "coral",
+          // Beside runners that work, an idle one may be kept that way on purpose. Then one tap says so.
+          idle =
+            saas && a.kind === "undispatched" && !a.blocked && !a.own
+              ? a.deaf
+              : [];
         return (
           '<div class="act ' +
           edge +
@@ -2420,12 +2708,23 @@
           '">Show ' +
           (a.jobs.length > 1 ? "oldest: " : "") +
           esc(a.jobs[0].name) +
-          "</button></div>"
+          "</button>" +
+          (idle.length
+            ? '<button class="soft aside" data-idle="' +
+              esc(JSON.stringify(idle)) +
+              '" data-on="1" data-key="idle-' +
+              esc(a.group) +
+              '">' +
+              (idle.length === 1 ? "It’s" : "They’re") +
+              " meant to stay idle</button>"
+            : "") +
+          "</div>"
         );
       };
       // Old readings keep their facts and lose their instructions.
       const todo = stale ? [] : diag.actions,
-        most = innerWidth < 840 ? 2 : 3,
+        // On a phone the private view leaves room for the queue itself. The other causes are one tap away.
+        most = !saas && innerWidth < 480 ? 1 : innerWidth < 840 ? 2 : 3,
         rest = todo.slice(most);
       morph($("actions"), todo.slice(0, most).map(card).join(""));
       $("next").hidden = !todo.length;
@@ -2526,12 +2825,21 @@
       morph(
         $("queue"),
         few("queue", match, 8).map(row).join("") +
-          more("queue", match.length, 8, "waiting jobs") ||
+          more("queue", match.length, 8, "waiting jobs") +
+          (match.length && !saas
+            ? '<p class="note">Waits count from when GitHub created a job, which can be before it was ready to run.<span class="wide"> Press v to open the oldest.</span></p>'
+            : "") ||
           '<p class="empty">' +
             (f
               ? "No waiting job matches that filter."
               : partial
                 ? "None seen, but some repositories were not checked."
+                : rotating && !stale && d.coverage
+                  ? "None seen in the " +
+                    count(d.coverage, "repository", "repositories") +
+                    " just checked. The other " +
+                    (d.total - d.coverage) +
+                    " are read in turn."
                 : stale
                   ? "None were waiting at the last reading."
                   : d.coverage
@@ -2565,7 +2873,7 @@
               const j = work.get(r),
                 on = r === picked || (chosen && !chosen.end && fit(chosen, r)),
                 v = d.totals[runnerKey(r)],
-                can = q.filter((j) => fit(j, r)).length,
+                can = q.filter((j) => able(j, r)).length,
                 deaf = !stale && diag.deaf.has(r);
               return (
                 '<button class="machine ' +
@@ -2596,11 +2904,15 @@
                     (r.busy
                       ? "Running a job not seen here"
                       : deaf
-                        ? "Has not taken " + count(can, "job")
+                        ? "Has not taken " + count(diag.missed.get(r), "job")
                         : can
                           ? count(can, "job") +
                             (online(r) ? " it can take" : " waiting for it")
-                          : "No waiting matches"),
+                          : r.oneoff
+                            ? "Created for one job"
+                            : r.kept && !r.busy
+                              ? "Kept idle for certain jobs"
+                              : "No waiting matches"),
                 ) +
                 "</b><small>" +
                 (j?.repo ? esc(j.repo) + "</small><small>" : "") +
@@ -2611,7 +2923,10 @@
                     (100 * v[0]) / v[1] +
                     '%"></i></div><small>Busy ' +
                     Math.round((100 * v[0]) / v[1]) +
-                    "% of the last day</small>"
+                    // Households are counted in time, the private view in readings.
+                    (saas || v[1] >= HALFDAY
+                      ? "% of the last day</small>"
+                      : "% of " + count(v[1], "reading") + " so far</small>")
                   : "") +
                 "</button>"
               );
@@ -2625,7 +2940,7 @@
       document.querySelectorAll(".machine canvas").forEach((el, i) => {
         const r = d.runners[i],
           j = work.get(r),
-          wait = q.filter((j) => fit(j, r)).slice(0, 5);
+          wait = q.filter((j) => able(j, r)).slice(0, 5);
         drawMachine(
           el,
           modelFor(r),
@@ -2650,8 +2965,8 @@
             j.labels.filter(
               (l) => !r.labels.some((x) => x.toLowerCase() === l.toLowerCase()),
             ),
-          able = d.runners.map((r) => [r, fit(j, r)]),
-          can = able.filter((x) => x[1]).length;
+          match = d.runners.map((r) => [r, fit(j, r)]),
+          can = match.filter((x) => x[1]).length;
         info =
           "<h2>" +
           esc(j.name) +
@@ -2701,7 +3016,9 @@
                   (j.p95
                     ? ". 19 in 20 runs finish within " + duration(j.p95)
                     : "")
-                : ", waiting " + duration(at - j.created)) +
+                : ", waiting " +
+                  duration(at - j.created) +
+                  ". Approvals and earlier jobs can hold it back at first, and that time counts too") +
               ".") +
           "</p>" +
           (j.step ? "<p>Current step: " + esc(j.step) + "</p>" : "") +
@@ -2726,7 +3043,7 @@
               "</h3>" +
               few(
                 "who",
-                able.sort((a, b) => b[1] - a[1]),
+                match.sort((a, b) => b[1] - a[1]),
                 Math.max(4, Math.min(can, 6)),
               )
                 .map(
@@ -2743,7 +3060,11 @@
                     word(r) +
                     "</em><small>" +
                     (ok
-                      ? "Has every label"
+                      ? able(j, r)
+                        ? "Has every label"
+                        : r.oneoff
+                          ? "Has every label, but takes one job only"
+                          : "Has every label, but you keep it for other work"
                       : !reaches(j, r)
                         ? "Serves " +
                           esc(r.repo || r.source || "another repository")
@@ -2754,14 +3075,14 @@
                 .join("") +
               more(
                 "who",
-                able.length,
+                match.length,
                 Math.max(4, Math.min(can, 6)),
                 "runners",
               ));
       } else if (picked) {
         const r = picked,
           mine = d.running.filter((j) => hostOf(j, d.runners) === r),
-          could = q.filter((j) => fit(j, r));
+          could = q.filter((j) => able(j, r));
         info =
           "<h2>" +
           esc(r.name) +
@@ -2780,6 +3101,29 @@
             ? "<p>Wake the machine, then start its service from the runner folder:" +
               command(restart(r), "detail") +
               "</p>"
+            : "") +
+          (!stale && diag.deaf.has(r)
+            ? '<p class="gold">It has not taken ' +
+              count(diag.missed.get(r), "job") +
+              " it could run. " +
+              diag.actions
+                .filter((a) => a.deaf?.includes(runnerKey(r)))
+                .slice(0, 1)
+                .map((a) => ticks(a.todo) + command(a.command, "detail"))
+                .join("") +
+              "</p>"
+            : "") +
+          (r.oneoff
+            ? '<p class="note">Created for one job. GitHub removes it afterwards.</p>'
+            : "") +
+          (saas && r.kept
+            ? "<p>You said that this runner is meant to stay idle, so Relay only expects it to take work it has done before." +
+              (r.serves.length
+                ? " So far that is " + esc(listed(r.serves, 6)) + "."
+                : "") +
+              '</p><p><button class="soft" data-idle="' +
+              esc(JSON.stringify([runnerKey(r)])) +
+              '" data-on="" data-key="idle-off">It should take any job</button></p>'
             : "") +
           "<p>" +
           runnerTags(r.labels, false) +
@@ -2818,7 +3162,7 @@
             few("labels", byLabel, 5)
               .map(([pool, jobs]) => {
                 const matches = d.runners.filter((r) =>
-                    jobs.some((j) => fit(j, r)),
+                    jobs.some((j) => takes(j, r, d.runners)),
                   ),
                   up = matches.filter(online),
                   idle = up.filter((r) => !r.busy).length;
@@ -3476,7 +3820,7 @@
             " ran on a runner that Relay can’t match to one row here."
           : "") +
         "</p>" +
-        '<h2 class="sep">Did it help?</h2><p>Relay notes when a runner joins, leaves or changes labels, and compares the 7 days on each side. Other things may have changed too. Add your own notes for anything else.</p>' +
+        '<h2 class="sep">Did it help?</h2><p>Relay notes when a runner joins, leaves or changes labels, or when what counts as normal changes. It compares the 7 days on each side. Other things may have changed too. Add your own notes for anything else.</p>' +
         (saas
           ? '<form class="note-form" method="post" action="/changes"><input type="hidden" name="csrf" value="' +
             esc(app.csrf) +
@@ -3492,8 +3836,10 @@
               "</b><small>" +
               dated(c.at) +
               "</small><p>" +
-              (c.enough
-                ? "Before: " +
+              (c.kind === "setting"
+                ? '<span class="note">This changes when Relay speaks up, not how jobs run.</span>'
+                : c.enough
+                  ? "Before: " +
                   side(c.before) +
                   ". After: " +
                   side(c.after) +
@@ -3620,6 +3966,42 @@
         $("said").textContent = "";
       }, 2000);
     }
+    // The household says that a runner is meant to stay idle, or takes that back. The page shows it with the next reading.
+    async function keepIdle(b) {
+      const on = b.dataset.on === "1",
+        names = [];
+      b.disabled = true;
+      try {
+        for (const key of JSON.parse(b.dataset.idle)) {
+          const r = data.runners.find((r) => runnerKey(r) === key);
+          if (!r) continue;
+          const res = await fetch("/runners/idle", {
+            method: "POST",
+            headers: { accept: "application/json" },
+            body: new URLSearchParams({
+              csrf: app.csrf,
+              key: JSON.stringify([r.source, r.repo, r.name]),
+              on: on ? "1" : "",
+            }),
+          });
+          if (!res.ok) throw Error();
+          names.push(r.name);
+        }
+        await refresh();
+        $("said").textContent =
+          listed(names) +
+          (names.length === 1 ? " is" : " are") +
+          (on ? " marked as meant to stay idle." : " expected to take any job.");
+        const card = [...document.querySelectorAll(".machine")].find(
+          (el) => el.querySelector("b").textContent === names[0],
+        );
+        card?.focus({ preventScroll: true });
+        card?.scrollIntoView({ block: "nearest" });
+      } catch {
+        b.disabled = false;
+        b.textContent = "That was not saved. Try again.";
+      }
+    }
     document.addEventListener("click", (e) => {
       const b = e.target.closest("button");
       if (!b || (b.type === "submit" && b.form)) return;
@@ -3628,6 +4010,7 @@
       if ("close" in b.dataset) return close();
       if (b.dataset.jump) return jump(b.dataset.jump);
       if ("copy" in b.dataset) return copy(b);
+      if ("idle" in b.dataset) return keepIdle(b);
       if (b.dataset.more) {
         const name = b.dataset.more;
         if (!opened.delete(name)) opened.add(name);

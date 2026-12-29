@@ -133,6 +133,12 @@ INSERT INTO covers SELECT d.id, i.id, d.event, i.told, json_object('id', i.id, '
   `
 ALTER TABLE incidents ADD COLUMN outlook TEXT NOT NULL DEFAULT '{}';
 `,
+  // ephemeral: GitHub removes it after one job. kept: when the household said that it is meant to sit idle, and the
+  // repositories it was passing over at that moment.
+  `
+ALTER TABLE runners ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runners ADD COLUMN kept TEXT;
+`,
 ];
 
 export function open(path) {

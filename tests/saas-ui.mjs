@@ -1,5 +1,5 @@
 // Drives every household flow in a real browser: real server, real collector, synthetic GitHub.
-// Usage: npm run saas:ui -- OUTPUT_DIR [new|rack|house|trust]
+// Usage: npm run saas:ui -- OUTPUT_DIR [new|rack|house|trust|normal]
 // Set RELAY_PLAYWRIGHT and RELAY_CHROMIUM if Playwright is installed somewhere else.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -21,7 +21,7 @@ import {
 } from "./saas-kit.mjs";
 
 const out = resolve(process.argv[2] || ".saas/ui"),
-  parts = ["new", "rack", "house", "trust"],
+  parts = ["new", "rack", "house", "trust", "normal"],
   part = process.argv[3];
 // Each part has its own server, clock and browser, so they run side by side.
 if (!part) {
@@ -671,7 +671,9 @@ if (part === "rack") {
     note(width, "BACKLOG:", text.slice(0, 700));
     await p.shot("52-back-with-a-queue");
     await p.locator("a.incident", { hasText: "back and working" }).click();
-    await p.getByText("Nothing else looks broken.").waitFor();
+    // Three machines are still off, so this page must not sound like an all-clear.
+    await p.getByText("3 other problems are open.").waitFor();
+    assert.equal(await p.getByText("Nothing else looks broken").count(), 0);
     await p.shot("53-in-line");
     await p.goto(base + "/settings");
     await p.getByRole("link", { name: "Quiet hours", exact: true }).click();
@@ -748,15 +750,15 @@ if (part === "trust") {
   );
   await loftSend(18, fleet("online"), line);
   assert.deepEqual(said(), [
-    "opened: attic-mini is idle but has not taken this job",
-    "opened: 4 jobs waiting over 15 minutes",
+    "opened: attic-mini is idle but has not taken 4 jobs",
   ]);
   for (const [width, p] of loftPages) {
     await p.goto(base + "/");
     await p.waitForFunction(() => data?.queued.length === 4);
     const text = await words(p, "body");
     assert.match(text, /4 waiting, .* Not keeping up\./);
-    assert.match(text, /attic-mini is idle but has not taken this job/);
+    assert.match(text, /attic-mini is idle but has not taken 4 jobs/);
+    assert.equal(await p.locator("#actions .act").count(), 1, "one card");
     assert.match(
       text,
       /3 matching runners are busy, and attic-mini is not taking jobs/,
@@ -767,7 +769,7 @@ if (part === "trust") {
     await p.shot("60-passed-over-first-view", false);
     await p.shot("60-passed-over");
     await p.goto(base + "/alerts");
-    await p.shot("61-two-causes");
+    await p.shot("61-one-cause");
     await p.locator("a.incident", { hasText: "Held back" }).focus();
     await p.keyboard.press("Enter");
     await p.getByRole("heading", { name: "What you hear, and when" }).waitFor();
@@ -828,6 +830,233 @@ if (part === "trust") {
     await p.context().close();
   }
   note("LOFT HEARD:", said().join(" | "));
+}
+
+if (part === "normal") {
+  // What is normal in one house: a runner kept idle on purpose, runners created per job, and a line that really grows.
+  ahead = 0;
+  const barn = await plain(base).join("Barn Lab");
+  await barn.post("/recovery", { tail: barn.recovery.slice(-4) });
+  await barn.post("/channels", { kind: "json", url: box.url + "/barn" });
+  const token = (
+      await api(base, "pair", {
+        code: await barn.code("barn"),
+        source: "barn",
+        machine: "barn-pi",
+      })
+    ).token,
+    arc = [...linux, "arc"],
+    barnSend = async (minutes, runners, jobs = [], by = 1) => {
+      for (let i = 0; i < minutes; i += by) {
+        ahead += by * MIN;
+        const r = await api(base, "observe", reading(runners, jobs), token);
+        assert.equal(r.status, 200, JSON.stringify(r));
+        await relay.tick();
+      }
+    },
+    said = () =>
+      box.got
+        .filter((x) => x.path === "/barn" && x.json().incident)
+        .map((x) => x.json().event + ": " + x.json().title),
+    fleet = (busy = true, ...more) => [
+      { ...tower, name: "bench-tower", busy },
+      { ...tower, name: "release-box" },
+      ...more,
+    ],
+    pod = (n) => ({
+      name: "arc-" + n,
+      repo: "",
+      labels: arc,
+      status: "online",
+      busy: true,
+      ephemeral: true,
+    }),
+    barnJob = (name, labels = linux, repo = "site") => ({
+      ...job("x", name, labels),
+      repo: "barn/" + repo,
+    }),
+    pages = [],
+    words = async (p, where = "main") =>
+      (await p.locator(where).innerText()).replace(/\s+/g, " ");
+  await barnSend(5, fleet());
+  for (const width of widths) {
+    const p = await visit(width);
+    pages.push([width, p]);
+    await p.goto(base + "/signin");
+    await p.getByLabel("Email").fill(barn.email);
+    await p.getByLabel("Password").fill(password);
+    await p.keyboard.press("Enter");
+    await p.locator("#summary h1").waitFor();
+  }
+  const line = ["Build", "Lint", "Docs"].map((n) => barnJob(n));
+  await barnSend(5, fleet(), line);
+  assert.deepEqual(said(), [], "in line for five minutes is no alert");
+  for (const [width, p] of pages) {
+    await p.goto(base + "/");
+    await p.waitForFunction(() => data?.queued.length === 3);
+    assert.match(
+      await words(p, "#actions"),
+      /release-box is idle but has not taken 3 jobs/,
+    );
+    await p.shot("70-idle-beside-working", false);
+    // By keyboard, from the card. The card goes, the machine says why, and focus lands on it.
+    const tap = p.getByRole("button", { name: "It’s meant to stay idle" });
+    await tap.focus();
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(
+      () => !document.querySelector("#actions [data-idle]"),
+    );
+    const card = p.locator(".machine", { hasText: "release-box" });
+    assert.match(await card.innerText(), /Kept idle for certain jobs/);
+    await p.waitForFunction(() =>
+      /release-box/.test(document.activeElement.textContent),
+    );
+    assert.doesNotMatch(await words(p, "#actions"), /release-box is idle/);
+    await p.shot("71-kept-idle");
+    await p.keyboard.press("Enter");
+    await p.getByText("You said that this runner is meant to stay").waitFor();
+    await p.shot("72-kept-idle-runner");
+    if (width === 1440) {
+      // Undone from the same place.
+      await p.getByRole("button", { name: "It should take any job" }).click();
+      await tap.waitFor();
+    }
+    note(width, "KEPT IDLE:", await words(p, "#summary"));
+  }
+
+  // The line grows for hours. The first message was about one or two jobs.
+  const jobs = [...line];
+  for (let i = 0; i < 40; i++) {
+    jobs.push(barnJob("Shard " + (i + 1)));
+    await barnSend(9, fleet(), jobs, 3);
+  }
+  const news = said();
+  note("GROWING LINE HEARD:", news.join(" | "));
+  assert.match(news[0], /^opened: \d+ jobs? waiting over 15 minutes$/);
+  assert.equal(news.length, 3, news.join());
+  assert.ok(
+    news.slice(1).every((x) => /^worse: Getting worse: \d+ jobs/.test(x)),
+  );
+  for (const [width, p] of pages) {
+    await p.goto(base + "/");
+    await p.waitForFunction(() => data?.queued.length === 43);
+    await p.shot("73-growing-queue", false);
+    await p.goto(base + "/alerts");
+    await p.shot("73-growing-alerts");
+    await p.locator("a.incident", { hasText: "waiting over" }).click();
+    const text = await words(p);
+    assert.match(text, /“Getting worse” sent to Signed webhook/);
+    assert.match(text, /it gets worse|it has got worse since/);
+    assert.match(text, /joined this line and 0 started/);
+    note(width, "GROWING ALERT:", text.slice(0, 900));
+    await p.shot("74-growing-alert");
+    // Mute, and the page agrees with the button at once.
+    await p.getByRole("button", { name: "Mute this alert" }).focus();
+    await p.keyboard.press("Enter");
+    await p.getByRole("button", { name: "Unmute" }).waitFor();
+    assert.match(await words(p, ".outlook"), /Muted, so nothing is sent/);
+    assert.doesNotMatch(await words(p, ".outlook"), /reminder at/);
+    await p.shot("75-muted-at-once");
+    await p.getByRole("button", { name: "Unmute" }).click();
+    await p.getByRole("button", { name: "Mute this alert" }).waitFor();
+    assert.doesNotMatch(await words(p, ".outlook"), /Muted/);
+  }
+  jobs.forEach((j) =>
+    Object.assign(j, {
+      status: "completed",
+      result: "success",
+      runner: "bench-tower",
+      start: now(),
+      end: now(),
+    }),
+  );
+  await barnSend(2, fleet(false), jobs);
+
+  // One wait, called normal on its own page. The number is suggested.
+  const slow = barnJob("Nightly");
+  await barnSend(17, fleet(), [slow]);
+  for (const [width, p] of pages) {
+    await p.goto(base + "/alerts");
+    const open = p.locator("a.incident", { hasText: "waiting over" }).first();
+    await open.click();
+    const field = p.getByLabel("Fine up to (minutes)");
+    assert.ok(Number(await field.inputValue()) >= 20);
+    await p.shot("76-is-this-normal");
+    await field.fill(width === 390 ? "40" : "30");
+    await p.keyboard.press("Enter");
+    await p.getByText("Saved. Relay now treats up to").waitFor();
+    await p.shot("77-called-normal");
+    await p.goto(base + "/alerts");
+    assert.match(
+      await words(p),
+      /Normal here, so not reported: waits of up to \d0 minutes for linux \+ x64 and release-box sitting idle/,
+    );
+    await p.shot("78-normal-here");
+    await p.getByRole("link", { name: "Change", exact: true }).click();
+    const y = (await p.locator("#normal").boundingBox()).y;
+    assert.ok(y > -20 && y < 300, "the link reaches the setting, at " + y);
+    await p.shot("79-normal-settings");
+    assert.ok(
+      await p
+        .getByRole("checkbox", { name: /Meant to stay idle: release-box/ })
+        .isChecked(),
+    );
+    await p.goto(base + "/#trends");
+    await p.waitForFunction(() => past?.changes.length > 0);
+    assert.match(await words(p, "#days"), /release-box is meant to stay idle/);
+  }
+  Object.assign(slow, {
+    status: "completed",
+    result: "success",
+    runner: "bench-tower",
+    start: now(),
+    end: now(),
+  });
+
+  // Runners created for one job each. Waiting for one is normal for a few minutes, and a fault after that.
+  await barnSend(1, fleet(false), [slow]);
+  for (const n of [1, 2, 3]) {
+    const j = barnJob("Deploy " + n, arc);
+    await barnSend(2, fleet(false), [j]);
+    Object.assign(j, {
+      status: "in_progress",
+      runner: "arc-" + n,
+      start: now(),
+    });
+    await barnSend(2, fleet(false, pod(n)), [j]);
+    if (n === 3)
+      for (const [, p] of pages) {
+        await p.goto(base + "/");
+        await p.waitForFunction(() => data?.runners.length === 3);
+        await p.shot("80-created-runner");
+      }
+    Object.assign(j, { status: "completed", result: "success", end: now() });
+    await barnSend(2, fleet(false), [j]);
+  }
+  const heardBefore = said().length,
+    late = barnJob("Deploy 4", arc);
+  await barnSend(2, fleet(false), [late]);
+  for (const [width, p] of pages) {
+    await p.goto(base + "/");
+    await p.waitForFunction(() => data?.queued.length === 1);
+    const text = await words(p, "#view");
+    assert.match(text, /Waiting for a runner to be created\./);
+    assert.match(text, /usually start within/);
+    note(width, "ON DEMAND:", text.slice(0, 400));
+    await p.shot("81-being-created", false);
+  }
+  assert.equal(said().length, heardBefore);
+  await barnSend(6, fleet(false), [late]);
+  assert.deepEqual(said().slice(heardBefore), [
+    "opened: No runner with arc has started",
+  ]);
+  for (const [, p] of pages) {
+    await p.goto(base + "/");
+    await p.waitForFunction(() => data?.queued.length === 1);
+    assert.match(await words(p, "#summary"), /It can’t start\./);
+    await p.shot("82-not-created", false);
+    await p.context().close();
+  }
 }
 
 if (part === "house") {

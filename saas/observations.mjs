@@ -1,9 +1,10 @@
 // Turns collector uploads into durable workspace history, and history into the live snapshot.
 import { randomUUID } from "node:crypto";
-import { runnerKey } from "../lib/diagnosis.js";
+import { fit, poolOf, runnerKey } from "../lib/diagnosis.js";
 
 export const FRESH = 180000;
 const GAP = 300000;
+const HOUR = 3600000;
 const DAY = 86400000;
 
 export class Refused extends Error {
@@ -248,8 +249,8 @@ function inventory(db, ws, source, runners, at, first) {
     const subject = { runner: r.name, labels: r.labels, repo: r.repo, source };
     if (!old || old.gone) {
       db.run(
-        `INSERT INTO runners (workspace, source, repo, name, labels, state, since, first, seen, host) VALUES (?,?,?,?,?,?,?,?,?,?)
-         ON CONFLICT DO UPDATE SET labels = excluded.labels, state = excluded.state, since = excluded.since, seen = excluded.seen, host = excluded.host, gone = NULL`,
+        `INSERT INTO runners (workspace, source, repo, name, labels, state, since, first, seen, host, ephemeral) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT DO UPDATE SET labels = excluded.labels, state = excluded.state, since = excluded.since, seen = excluded.seen, host = excluded.host, ephemeral = excluded.ephemeral, gone = NULL`,
         ws,
         source,
         r.repo,
@@ -260,6 +261,7 @@ function inventory(db, ws, source, runners, at, first) {
         at,
         at,
         r.host,
+        Number(r.ephemeral),
       );
       span(r, r.state);
       if (!first && !r.ephemeral) change("joined", r.name + " joined", subject);
@@ -278,12 +280,13 @@ function inventory(db, ws, source, runners, at, first) {
       );
     if (!steady) span(r, r.state);
     db.run(
-      "UPDATE runners SET labels = ?, state = ?, since = ?, seen = ?, host = ? WHERE workspace = ? AND source = ? AND repo = ? AND name = ?",
+      "UPDATE runners SET labels = ?, state = ?, since = ?, seen = ?, host = ?, ephemeral = ? WHERE workspace = ? AND source = ? AND repo = ? AND name = ?",
       labels,
       r.state,
       old.state === r.state ? old.since : at,
       at,
       r.host,
+      Number(r.ephemeral),
       ws,
       source,
       r.repo,
@@ -312,7 +315,7 @@ function inventory(db, ws, source, runners, at, first) {
       r.repo,
       r.name,
     );
-    if (r.seen - r.first > 3600000)
+    if (!r.ephemeral && r.seen - r.first > HOUR)
       change("left", r.name + " was removed from GitHub", {
         runner: r.name,
         labels: JSON.parse(r.labels),
@@ -333,6 +336,81 @@ export const percentile = (values, p) =>
         Math.max(0, Math.ceil(values.length * p) - 1)
       ]
     : null;
+
+// Runners that are created for a job and removed after it: which labels they serve, how long one usually takes to
+// start, and the last one seen. GitHub marks them as ephemeral. Some live for less than the time between two readings,
+// so three jobs in a row on runners that were never listed for long say the same.
+function onDemand(db, ws, now) {
+  const marked = db
+      .all(
+        `SELECT source, repo, labels, name, max(seen) at, count(*) names FROM runners WHERE workspace = ? AND ephemeral = 1 GROUP BY source, repo, labels`,
+        ws,
+      )
+      .map((r) => ({ ...r, labels: JSON.parse(r.labels) })),
+    ran = db
+      .all(
+        `SELECT source, repo, labels, runner, created, start FROM jobs j WHERE workspace = ? AND created > ? AND start IS NOT NULL AND runner <> ''
+           AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.workspace = j.workspace AND r.source = j.source AND r.name = j.runner
+             AND r.ephemeral = 0 AND (r.gone IS NULL OR r.seen - r.first > ?))
+         ORDER BY created DESC LIMIT 300`,
+        ws,
+        now - 30 * DAY,
+        HOUR,
+      )
+      .map((j) => ({ ...j, labels: JSON.parse(j.labels) })),
+    usual = (jobs) =>
+      jobs.length < 3
+        ? null
+        : percentile(
+            jobs.map((j) => Math.max(0, j.start - j.created)),
+            0.95,
+          ),
+    lines = new Map();
+  for (const j of ran) {
+    if (marked.some((p) => fit(j, p))) continue;
+    const key = j.source + "\n" + poolOf(j);
+    (lines.get(key) || lines.set(key, []).get(key)).push(j);
+  }
+  return [
+    ...marked.map((p) => ({
+      source: p.source,
+      repo: p.repo,
+      labels: p.labels,
+      // One name that registers again after each job is one machine, not a series of new ones.
+      series: p.names > 1,
+      usual: usual(ran.filter((j) => fit(j, p))),
+      last: { name: p.name, at: p.at },
+    })),
+    ...[...lines.values()]
+      .filter((jobs) => {
+        const names = new Set(jobs.map((j) => j.runner)).size;
+        return names >= 3 && jobs.length <= names * 1.5;
+      })
+      .map((jobs) => ({
+        source: jobs[0].source,
+        repo: "",
+        labels: jobs[0].labels,
+        series: true,
+        usual: usual(jobs),
+        last: { name: jobs[0].runner, at: jobs[0].start },
+      })),
+  ];
+}
+
+// Repositories that a kept runner works for: any it has taken a job from since it was marked, or before that unless it
+// was passing them over at the time.
+function served(db, ws, r) {
+  const { at, not } = JSON.parse(r.kept);
+  return db
+    .all(
+      "SELECT repo, max(start) last FROM jobs WHERE workspace = ? AND source = ? AND runner = ? AND start IS NOT NULL GROUP BY repo",
+      ws,
+      r.source,
+      r.name,
+    )
+    .filter((x) => x.last > at || !not.includes(x.repo))
+    .map((x) => x.repo);
+}
 
 // Same shape as the private snapshot, so both modes share one live view.
 export function snapshot(db, ws, now) {
@@ -394,6 +472,8 @@ export function snapshot(db, ws, now) {
       first: r.first,
       gone: r.gone,
       host: r.host,
+      ...(r.ephemeral && { ephemeral: true }),
+      ...(r.kept && { kept: true, serves: served(db, ws, r) }),
     }))
     // 2 before 10, and the same order every time.
     .sort(
@@ -402,7 +482,24 @@ export function snapshot(db, ws, now) {
         (a.repo + a.source).localeCompare(b.repo + b.source),
     );
   const live = new Set(collectors.map((c) => c.source)),
-    runners = rows.filter((r) => !r.gone && live.has(r.source));
+    runners = rows.filter((r) => !r.gone && live.has(r.source)),
+    // Only worth working out when a job waits, or when the list of runners depends on it.
+    demand =
+      queued.length || !runners.length || runners.some((r) => r.ephemeral)
+        ? onDemand(db, ws, now).filter((p) => live.has(p.source))
+        : [];
+  for (const r of runners)
+    if (
+      r.ephemeral &&
+      demand.some(
+        (p) =>
+          p.series &&
+          p.source === r.source &&
+          p.repo === r.repo &&
+          p.labels.join() === r.labels.join(),
+      )
+    )
+      r.oneoff = true;
   const n = (text, ...args) => db.get(text, ws, ...args).n,
     from = observed - 600000;
   const totals = {};
@@ -433,7 +530,8 @@ export function snapshot(db, ws, now) {
     queued,
     running,
     recent,
-    gone: rows.filter((r) => r.gone && r.gone > now - 7 * DAY),
+    gone: rows.filter((r) => r.gone && !r.ephemeral && r.gone > now - 7 * DAY),
+    demand,
     other: seen.length - queued.length - running.length,
     incomplete:
       seen.length < active.length ||

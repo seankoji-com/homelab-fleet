@@ -5,11 +5,20 @@ import { count, duration, listed } from "../lib/diagnosis.js";
 const plain = (s) => (s || "").replaceAll("`", "");
 const uniq = (list) => [...new Set(list)];
 const good = (p) => ["resolved", "eased"].includes(p.event);
-const urgent = (p) => ["opened", "changed", "reminder"].includes(p.event);
+const urgent = (p) =>
+  ["opened", "changed", "worse", "reminder"].includes(p.event);
 const are = (names, max) =>
   listed(names, max) + (names.length === 1 ? " is" : " are");
 // The most pressing thing a message carries decides how it is announced.
-const rank = ["opened", "changed", "reminder", "ended", "eased", "resolved"];
+const rank = [
+  "opened",
+  "changed",
+  "worse",
+  "reminder",
+  "ended",
+  "eased",
+  "resolved",
+];
 const LATE = 5 * 60000;
 const formats = new Map();
 // A moment on the household's own clock. The date appears once it is not today any more.
@@ -37,16 +46,16 @@ export function clock(t, now, zone) {
 }
 const later = (p) =>
   p.holds ? " In quiet hours that waits until they end." : "";
-// Said by every message about a problem that has gone quiet. `after` is set only if Relay will really wait longer.
+// Said by every message about a problem that has gone quiet. `pause` is set only if Relay will really wait longer.
 const promise = (p, now, zone, them = "it") =>
   "If another job waits on " +
   them +
   " for over " +
   Math.round((p.patience || 900000) / 60000) +
   " minutes, Relay tells you" +
-  (p.after > now + p.patience
+  (p.pause
     ? ", but not before " +
-      clock(p.after, now, zone) +
+      clock(p.pause, now, zone) +
       ". It leaves longer gaps while this keeps coming back"
     : "") +
   "." +
@@ -74,9 +83,10 @@ export function part(event, i, more, now) {
       event,
       kind: i.kind,
       // A line that has stopped is its own news, whatever it was that began it. So is a job that ran elsewhere
-      // while the machine is still away.
+      // while the machine is still away. One queue that grows is its own news too.
       bundle:
         (i.kind !== "stuck" &&
+          event !== "worse" &&
           (event !== "resolved" || more.returned) &&
           (outage(more.cause || i.kind) || i.kind === "silent") &&
           i.bundle) ||
@@ -101,6 +111,15 @@ export function part(event, i, more, now) {
           : more.relapsed
             ? "Not fixed after all: "
             : "Still a problem: ") + i.title,
+      // The numbers come first, because they are the news and may be all that a lock screen shows.
+      worse: () =>
+        (more.grown ? "Getting worse: " : "Waiting longer: ") +
+        count(more.size, "job") +
+        " waiting" +
+        (more.line || "") +
+        ", oldest " +
+        duration(more.at - more.oldest) +
+        (i.kind === "wait" ? "" : ". " + i.title),
       reminder: () =>
         (more.again
           ? "Stuck on this again: "
@@ -118,6 +137,20 @@ export function part(event, i, more, now) {
               more.was +
               "”. " +
               more.how,
+          event === "worse" &&
+            more.before &&
+            "You last heard about this " +
+              duration(more.before.ago) +
+              " ago" +
+              (more.before.size
+                ? ", with " +
+                  count(more.before.size, "job") +
+                  " waiting" +
+                  (more.before.wait
+                    ? ", the oldest for " + duration(more.before.wait)
+                    : "")
+                : "") +
+              ".",
           more.again &&
             "Relay last said that nothing was waiting on it. " +
               more.sample +
@@ -264,7 +297,7 @@ function machines(parts, still, now, zone) {
             are(names, 10) +
             " still offline. Nothing is waiting for them now. " +
             promise(
-              parts.reduce((a, b) => ((b.after || 0) > (a.after || 0) ? b : a)),
+              parts.reduce((a, b) => ((b.pause || 0) > (a.pause || 0) ? b : a)),
               now,
               zone,
               "one of them",
@@ -349,7 +382,7 @@ const together = (parts, now, zone) => ({
       : uniq(parts.map((p) => p.text))),
     parts.some((p) => p.patience) &&
       promise(
-        parts.reduce((a, b) => ((b.after || 0) > (a.after || 0) ? b : a)),
+        parts.reduce((a, b) => ((b.pause || 0) > (a.pause || 0) ? b : a)),
         now,
         zone,
         "one of them",

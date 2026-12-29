@@ -306,8 +306,9 @@ test("a held job that is matched to another idle runner is not a second problem"
     await s.play(6, "acme", fleet(true, false), [held]);
     await s.play(6, "acme", fleet(false, true), [held]);
   }
+  // The other one works, so the job is in line and is reported once it has waited 15 minutes.
   assert.deepEqual(s.said(), [
-    "opened: one is idle but has not taken this job",
+    "opened: two is idle but has not taken this job",
   ]);
   await s.play(5, "acme", fleet(false, false), [held]);
   assert.equal(s.open().length, 1);
@@ -316,9 +317,8 @@ test("a held job that is matched to another idle runner is not a second problem"
     held,
     job("acme/app", "Docs", linux, s.now()),
   ]);
-  assert.deepEqual(s.said().slice(1), [
-    "changed: Still a problem: one and two are idle but have not taken 2 jobs",
-  ]);
+  assert.match(last(s).text, /It now includes one\./);
+  assert.match(s.open()[0].title, /^one and two are idle but have not taken 2/);
 });
 
 test("the page follows the cause with the next reading, and the route hears that only the queue is left", async () => {
@@ -688,7 +688,7 @@ test("an alert that an older Relay dropped at night is announced after the upgra
   const db = new DatabaseSync(path);
   db.exec(`UPDATE deliveries SET delivered = NULL, attempts = 0, held = 1, error = 'Over before quiet hours ended' WHERE body LIKE '%tpu%';
     UPDATE incidents SET told = '["undispatched"]', key = 'undispatched:acme' WHERE kind = 'undispatched';
-    ALTER TABLE incidents DROP COLUMN outlook; DROP TABLE covers; DROP INDEX incidents_bundle; ALTER TABLE incidents DROP COLUMN bundle;
+    ALTER TABLE incidents DROP COLUMN outlook; ALTER TABLE runners DROP COLUMN ephemeral; ALTER TABLE runners DROP COLUMN kept; DROP TABLE covers; DROP INDEX incidents_bundle; ALTER TABLE incidents DROP COLUMN bundle;
     ALTER TABLE deliveries DROP COLUMN tried; ALTER TABLE channels DROP COLUMN rest; PRAGMA user_version = 3`);
   db.close();
   const t = await local({ path }),
