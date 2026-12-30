@@ -1027,7 +1027,9 @@ export function createRelay({
         let key;
         try {
           key = JSON.parse(form.key);
-        } catch {}
+        } catch {
+          // An absent key fails the validation below.
+        }
         const good =
             Array.isArray(key) &&
             key.length === 3 &&

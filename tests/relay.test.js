@@ -5,6 +5,32 @@ import { SignJWT, generateKeyPair } from "jose";
 import { owner, signed, issuer, audience } from "../lib/security.js";
 import { snapshot, fromJob } from "../collector/model.mjs";
 import handler from "../api/relay.js";
+import { diagnose } from "../lib/diagnosis.js";
+
+test("private runner cycles never count as capacity or hide a lost job", () => {
+  const now = 10000000, name = "imac-linux-alpha", labels = ["self-hosted", "host-imac"];
+  const job = { id: 1, name: "build", repo: "app", labels, created: now - 60000, status: "queued" };
+  const read = (age, jobs = [], status = "offline") => snapshot({
+    jobs, repos: ["app"], checked: { app: now },
+    samples: age ? [[now - age, 0, 0, 1, [[name, true]]]] : [],
+  }, [{ name, labels, status, busy: false }], now);
+  assert.equal(diagnose(read(75000), now).state, "cycling");
+  const waiting = diagnose(read(179999, [job]), now);
+  assert.equal(waiting.state, "cycling");
+  assert.equal(waiting.actions[0].command, undefined);
+  const mixed = read(75000, [job]);
+  mixed.runners.push({ name: "imac-linux-beta", labels, status: "offline" });
+  const action = diagnose(mixed, now).actions[0];
+  assert.equal(action.kind, "cycling");
+  assert.match(action.why, /beta is offline/);
+  assert.equal(action.command, undefined);
+  assert.equal(diagnose(read(180000, [job]), now).actions[0].kind, "offline");
+  assert.equal(diagnose(read(null), now).state, "dark");
+  assert.equal(diagnose(read(75000, [], "online"), now).state, "clear");
+  const lost = read(75000, [{ ...job, runner: name, start: now - 30000, status: "in_progress" }]);
+  assert.equal(lost.runners[0].cycling, undefined);
+  assert.equal(diagnose(lost, now).actions[0].kind, "lost");
+});
 test("requires owner, app, signed access token, canonical host, exact audience, issuer and expiry", async () => {
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const headers = { host: "relay.example.invalid" };

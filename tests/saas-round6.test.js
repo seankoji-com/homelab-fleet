@@ -789,7 +789,7 @@ test("the private view claims a day, an idle runner or an all-clear only from en
           running: [],
           events: { arrivals: 0, starts: 0, cancellations: 0 },
           totals: { lap: [worked, readings] },
-          samples: Array.from({ length: Math.min(readings, 30) }, (_, i, a) => [
+          samples: Array.from({ length: Math.min(readings, 30) }, (_, i) => [
             now - (Math.min(readings, 30) - 1 - i) * 2 * MIN,
             1,
             0,

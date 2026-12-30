@@ -326,6 +326,11 @@
         },
       );
     }
+    // The replay uses the deck light. Bare cards only need job progress.
+    if (o.bare && !busy) {
+      c.restore();
+      return;
+    }
     const a = point(-25, 25, 1),
       b = point(25, 25, 1);
     line(a, b, o.lit ? "#ffc277" : "#384f68", 4 * S * scale);

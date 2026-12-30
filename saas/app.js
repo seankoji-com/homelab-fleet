@@ -122,7 +122,9 @@ if (poll)
         !poll.contains(document.activeElement)
       )
         poll.innerHTML = next;
-    } catch {}
+    } catch {
+      // Keep the current view until the next poll succeeds.
+    }
   }, 3000);
 const pictures = document.querySelectorAll("canvas[data-machine]");
 if (pictures.length) {

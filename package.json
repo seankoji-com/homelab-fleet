@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "GitHub Actions runner queue, diagnosis and history: a private owner view and a separate household service",
   "scripts": {
+    "lint": "eslint .",
     "test": "node --test tests/*.test.js",
     "saas": "node saas/server.mjs",
     "saas:local": "node saas/server.mjs --local",
@@ -17,6 +18,9 @@
   },
   "private": true,
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
     "prettier": "^3.10.3"
   },
   "engines": {

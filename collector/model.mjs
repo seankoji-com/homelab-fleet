@@ -85,8 +85,12 @@ export function snapshot(state, runners, now) {
     (r) => state.checked[r] >= now - 180000,
   ).length;
   const totals = {};
-  for (const [, , , , slots] of state.samples) {
+  // Private runners re-register under the same name. Count from the last
+  // positive sighting so gaps in collection cannot prolong a cycle.
+  const recentlyOnline = new Set();
+  for (const [at, , , , slots] of state.samples) {
     for (const [name, busy] of slots) {
+      if (at < now && now - at < 180000) recentlyOnline.add(name);
       const a = (totals[name] ??= [0, 0]);
       a[0] += Number(busy);
       a[1]++;
@@ -95,7 +99,14 @@ export function snapshot(state, runners, now) {
   return {
     observed: now,
     incomplete: incomplete || !coverage,
-    runners,
+    runners: runners.map((r) =>
+      r.status === "offline" &&
+      recentlyOnline.has(r.name) &&
+      !r.busy &&
+      !running.some((j) => j.runner === r.name)
+        ? { ...r, cycling: true }
+        : r,
+    ),
     queued,
     running,
     other: active.length - queued.length - running.length,

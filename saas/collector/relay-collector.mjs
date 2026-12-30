@@ -225,7 +225,7 @@ async function inventory(g, state, config) {
     ephemeral: !!r.ephemeral,
     labels: r.labels.map((l) => clean(l.name, 256)),
   });
-  let runners = [];
+  let runners;
   if (config.kind === "org" && !config.repos.length)
     runners = (
       await pages(g, "orgs/" + config.owner + "/actions/runners", "runners")
@@ -556,8 +556,7 @@ async function run(config, once) {
   if (!lock())
     throw Error("Another collector is already running from " + dir + ".");
   const state = { ...blank(), ...load(files.state) };
-  let cache = new Map(),
-    g,
+  let g,
     print = "",
     blocked = null,
     misses = 0,
@@ -578,8 +577,7 @@ async function run(config, once) {
       mark = createHash("sha256").update(token).digest("hex");
     if (mark !== print) {
       print = mark;
-      cache = new Map();
-      g = github(config.api, token, cache);
+      g = github(config.api, token);
       blocked = null;
     }
     let round = null,
