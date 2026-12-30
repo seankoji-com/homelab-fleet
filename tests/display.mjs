@@ -381,6 +381,15 @@ try {
     );
   await page.route("**/*", (r) => r.abort());
   await page.setContent(template("live"));
+  const clipped = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    return ["tower", "tower-glass"].filter((model) => {
+      drawMachine(canvas, model, "idle");
+      const top = canvas.getContext("2d").getImageData(0, 0, canvas.width, 1);
+      return top.data.some((value, i) => i % 4 === 3 && value > 0);
+    });
+  });
+  assert.deepEqual(clipped, [], "tower avatars must clear the top edge");
   await page.evaluate(() => {
     document.head.append(...document.body.querySelectorAll("style"));
     document.body.innerHTML = "";

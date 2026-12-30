@@ -1293,7 +1293,7 @@
       el.height = 226;
       c = el.getContext("2d");
       c.scale(2, 2);
-      c.translate(70, model === "desktop" || model === "tower-glass" ? 85 : 74);
+      c.translate(70, ["desktop", "tower", "tower-glass"].includes(model) ? 85 : 74);
       lights = [];
       hits = [];
       machineModel(o.name || "", 4, -3, 82, {
