@@ -234,7 +234,7 @@
     }
     .runners {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(168px, 100%), 1fr));
       gap: 8px;
     }
     .machine {
@@ -248,7 +248,7 @@
     }
     .machine canvas {
       display: block;
-      margin: auto;
+      margin: 0 auto;
       width: 140px;
       max-width: 100%;
       height: auto;
@@ -1217,63 +1217,7 @@
         );
       return [a, e];
     }
-    function deck(w, d, hot) {
-      let sh = ["", "#4d6c80", "#1d3646", "#567386", "#17303f", "#2a4657"];
-      glow(0, 20 * S, w * 0.95 * S, d * 0.5 * S, "#01040ae0");
-      glow(0, 6 * S, w * 0.95 * S, d * 0.52 * S, hot || "#3ce7e01e");
-      walls(
-        0,
-        0,
-        w + 4,
-        d + 4,
-        5,
-        -13,
-        -6,
-        (k, a, e) =>
-          lg2(0, a[1], 0, e[1], [
-            [0, sh[k]],
-            [1, "#060d16"],
-          ]),
-        "#7ba0b455",
-      );
-      let [a] = walls(
-        0,
-        0,
-        w,
-        d,
-        4,
-        -6,
-        0,
-        (k, a, e) =>
-          lg2(0, a[1], 0, e[1] + 0.01, [
-            [0, sh[k]],
-            [0.5, "#1c3242"],
-            [1, "#0a1521"],
-          ]),
-        "#8db4c755",
-      );
-      poly(
-        a,
-        lg2(a[6][0], a[6][1], a[2][0], a[2][1], [
-          [0, "#3f5e72"],
-          [0.25, "#1d3343"],
-          [0.75, "#12222f"],
-          [1, "#38566a"],
-        ]),
-        "#a5c9d9b0",
-        0.9,
-      );
-      poly(ring(0, 0, 0.2, w - 6, d - 6, 3), "#0f202d", "#7ea5b84d", 0.6);
-      for (let i = 0; i < 4; i++)
-        line(
-          P(-w / 2 + 10 + i * 5, d / 2, -2),
-          P(-w / 2 + 12 + i * 5, d / 2, -2),
-          i ? "#8db4c777" : "#9ffff2",
-          1.3 * S,
-        );
-    }
-    let cx0 = 0,
-      cy0 = 0;
+    const cx0 = 0, cy0 = 0;
     function slab(x, h, o) {
       c.save();
       c.globalAlpha *= o.dim ? 0.26 : 1;
@@ -1349,12 +1293,12 @@
       el.height = 226;
       c = el.getContext("2d");
       c.scale(2, 2);
-      c.translate(76, 79);
+      c.translate(70, ["desktop", "tower", "tower-glass"].includes(model) ? 85 : 74);
       lights = [];
       hits = [];
-      deck(86, 55);
-      machineModel(o.name || "", 7, -3, 76, {
+      machineModel(o.name || "", 4, -3, 82, {
         ...o,
+        bare: true,
         model,
         k: state === "offline" ? "unknown" : state,
         fill: o.fill ?? 0.7,
@@ -1625,7 +1569,7 @@
         made = (d.demand || []).find((p) => fit(j, p)),
         up = matches.filter(online),
         idle = up.filter((r) => !r.busy),
-        down = matches.filter((r) => !online(r)),
+        down = matches.filter((r) => !online(r) && !r.cycling),
         known = [...d.runners, ...(d.gone || [])],
         name = (list) => listed(list.map((r) => called(r, known))),
         near = d.runners.filter((r) => reaches(j, r) && !r.oneoff),
@@ -1742,6 +1686,21 @@
           todo: "Put the labels on one runner, or split the job.",
         };
       }
+      if (!up.length && matches.some((r) => r.cycling))
+        return {
+          kind: "cycling",
+          blocked: false,
+          wait,
+          scope,
+          runners: matches.map(runnerKey),
+          group: "cycling:" + matches.map(runnerKey).sort().join(),
+          title: "Waiting for a runner to reconnect",
+          why: down.length
+            ? name(down) + (down.length === 1 ? " is" : " are") +
+              " offline. Another match was online within the last three minutes."
+            : "All matches were online within the last three minutes.",
+          todo: "Relay will check again on the next reading.",
+        };
       if (!up.length)
         return {
           kind: "offline",
@@ -2153,7 +2112,7 @@
     function readiness(d) {
       const lasting = d.runners.filter((r) => !r.oneoff),
         up = lasting.filter(online),
-        down = lasting.filter((r) => r.status === "offline"),
+        down = lasting.filter((r) => r.status === "offline" && !r.cycling),
         name = (r) => called(r, d.runners);
       // One trial, or one from before the last machine was removed, does not mean that a runner will come.
       if (
@@ -2172,6 +2131,15 @@
           state: "none",
           verdict: "No runners are registered.",
           hint: "Relay can’t see a self-hosted runner here, so a job that asks for one would wait.",
+        };
+      if (!up.length && lasting.some((r) => r.cycling))
+        return {
+          state: "cycling",
+          verdict: "Waiting for runners to reconnect.",
+          hint: down.length
+            ? count(down.length, "other runner") + (down.length === 1 ? " is" : " are") +
+              " offline. No runner can take a job yet."
+            : "No runner can take a job yet. Relay checks again on the next reading.",
         };
       if (!up.length)
         return {
@@ -2511,6 +2479,8 @@
           "coral",
           stuck === n ? "Can’t start" : stuck + " of " + n + " can’t start",
         );
+      if (!l.open.length && l.causes.some((x) => x.kind === "cycling"))
+        return say("cycling", "haze", "Waiting for reconnection");
       if (!l.open.length)
         return l.causes.some((x) => x.kind === "starting")
           ? say("starting", "gold", "Waiting for a new runner")
@@ -2651,7 +2621,7 @@
                   .replace(/^./, (c) => c.toLowerCase()));
       }
       // Biggest cost first: job count times age. What never clears by itself counts five times a queue that is moving.
-      const weight = { slow: 1, busy: 1, ready: 0.2, starting: 0.2 },
+      const weight = { slow: 1, busy: 1, ready: 0.2, starting: 0.2, cycling: 0.2 },
         actions = [...groups.values()].sort(
           (a, b) => b.cost * (weight[b.kind] ?? 5) - a.cost * (weight[a.kind] ?? 5),
         );
@@ -2691,11 +2661,13 @@
           ? "behind"
           : queued.length
             ? "busy"
-            : all.some((x) => x.kind === "starting")
-              ? "starting"
-              : all.length
-                ? "ready"
-                : idle.state;
+            : all.some((x) => x.kind === "cycling")
+              ? "cycling"
+              : all.some((x) => x.kind === "starting")
+                ? "starting"
+                : all.length
+                  ? "ready"
+                  : idle.state;
       // Collectors read quiet repositories in turn. What was seen can prove trouble, but "all is well" needs all of them.
       const part = !d.incomplete && d.coverage > 0 && d.coverage < d.total,
         checked = d.coverage + " of " + d.total + " repositories checked.";
@@ -2726,6 +2698,7 @@
               : "Not keeping up.",
           // With nothing starting there is no telling that it will not fall behind.
           busy: still ? "Runners busy." : "Runners busy, not falling behind.",
+          cycling: "Waiting for a runner to reconnect.",
           starting: "Waiting for a runner to be created.",
           ready: all.some((x) => x.unsure)
             ? "A matching runner looks free."
@@ -2826,16 +2799,34 @@
               r.labels.some((l) => l.toLowerCase() === "arm64")
             ? "mini"
             : "tower");
+    function cardName(name) {
+      if (!ownMachine(name)) return name;
+      const slot = /^[^-]+-(?:(?:linux|macos|windows)-)?([a-z]+)$/i.exec(name)?.[1];
+      if (!slot || /^(linux|macos|windows)$/i.test(slot)) return name;
+      return slot[0].toUpperCase() + slot.slice(1);
+    }
+    function cardTags(r) {
+      if (!ownMachine(r.name)) return runnerTags(r.labels);
+      const host = r.name.toLowerCase().split("-")[0];
+      return runnerTags(r.labels.filter((label) => {
+        const l = label.toLowerCase();
+        return !["self-hosted", host, host + "-wsl", "host-" + host,
+          "host-" + host + "-linux", "host-" + host + "-macos",
+          "host-" + host + "-windows"].includes(l);
+      }));
+    }
     const word = (r) =>
-      r.status === "unknown"
-        ? "Unknown"
-        : !online(r)
-          ? "Offline"
-          : r.busy
-            ? "Busy"
-            : "Idle";
+      r.cycling
+        ? "Cycling"
+        : r.status === "unknown"
+          ? "Unknown"
+          : !online(r)
+            ? "Offline"
+            : r.busy
+              ? "Busy"
+              : "Idle";
     const tone = (r) =>
-      r.status === "unknown" ? "haze" : online(r) ? "teal" : "coral";
+      r.cycling || r.status === "unknown" ? "haze" : online(r) ? "teal" : "coral";
 
     function graph(d) {
       const samples = d.samples.filter(
@@ -3076,7 +3067,8 @@
         chosen = [...q, ...d.running, ...d.recent].find(
           (j) => String(j.id) === selection,
         );
-      const offline = d.runners.length - busy.length - free.length - unknown;
+      const cycling = d.runners.filter((r) => r.cycling).length,
+        offline = d.runners.length - busy.length - free.length - unknown - cycling;
       $("fresh").textContent =
         (d.paused ? "Last reading " : stale ? "Out of date · " : "Updated ") +
         duration(lag) +
@@ -3157,6 +3149,7 @@
           " busy, " +
           free.length +
           " idle</span>" +
+          (cycling ? ", " + cycling + " cycling" : "") +
           (offline
             ? ', <span class="coral">' + offline + " offline</span>"
             : "") +
@@ -3224,6 +3217,7 @@
                   const matches = d.runners.filter((r) =>
                       jobs.some((j) => takes(j, r, d.runners)),
                     ),
+                    cycling = matches.filter((r) => r.cycling).length,
                     up = matches.filter(online),
                     idle = up.filter((r) => !r.busy).length,
                     age = at - jobs[0].created;
@@ -3249,8 +3243,9 @@
                     ([
                       idle && idle + " idle",
                       up.length > idle && up.length - idle + " busy",
-                      matches.length > up.length &&
-                        matches.length - up.length + " offline",
+                      cycling && cycling + " cycling",
+                      matches.length > up.length + cycling &&
+                        matches.length - up.length - cycling + " offline",
                     ]
                       .filter(Boolean)
                       .join(", ") || "No runner") +
@@ -3294,7 +3289,9 @@
       const card = (a) => {
         const run = ["lost", "slow"].includes(a.kind),
           edge =
-            a.kind === "ready"
+            a.kind === "cycling"
+              ? "haze"
+              : a.kind === "ready"
               ? "teal"
               : a.blocked === false && !a.late
                 ? "gold"
@@ -3328,7 +3325,7 @@
           "</p>" +
           (a.todo
             ? '<p class="' +
-              (edge === "teal" ? "" : "gold") +
+              (edge === "teal" || edge === "haze" ? "" : "gold") +
               '">' +
               ticks(a.todo) +
               command(a.command, a.group) +
@@ -3534,7 +3531,9 @@
       const picked = d.runners.find((r) => runnerKey(r) === host);
       morph(
         $("capacity"),
-        '<div class="line"><h2 id="runners" tabindex="-1">Runners</h2><small>Amber blocks are waiting jobs this machine could take</small></div><div class="runners' +
+        '<div class="line"><h2 id="runners" tabindex="-1">Runners</h2>' +
+          (q.length ? "<small>Amber blocks show matching jobs</small>" : "") +
+          '</div><div class="runners' +
           (d.runners.length > 4 ? " many" : "") +
           '">' +
           d.runners
@@ -3547,6 +3546,7 @@
               return (
                 '<button class="machine ' +
                 (on ? "on" : "") +
+                '" title="' + esc(r.name) +
                 '" data-host="' +
                 esc(runnerKey(r)) +
                 '" data-key="host-' +
@@ -3554,7 +3554,7 @@
                 '" aria-expanded="' +
                 (r === picked) +
                 '"><div class="pair"><b>' +
-                esc(r.name) +
+                esc(cardName(r.name)) +
                 '</b><em class="' +
                 tone(r) +
                 '">' +
@@ -3581,11 +3581,11 @@
                             ? "Created for one job"
                             : r.kept && !r.busy
                               ? "Kept idle for certain jobs"
-                              : "No waiting matches"),
+                              : ""),
                 ) +
                 "</b><small>" +
                 (j?.repo ? esc(j.repo) + "</small><small>" : "") +
-                runnerTags(r.labels) +
+                cardTags(r) +
                 "</small>" +
                 (v?.[1]
                   ? '<div class="strip"><i style="width:' +
@@ -3594,7 +3594,7 @@
                     Math.round((100 * v[0]) / v[1]) +
                     // Households are counted in time online, the private view in readings.
                     (v[1] >= (saas ? 43200000 : HALFDAY)
-                      ? "% of the last day</small>"
+                      ? "% · last 24h</small>"
                       : saas
                         ? "% of its " +
                           duration(v[1]) +
@@ -3792,7 +3792,10 @@
           "</b>" +
           (r.since ? " for " + duration(at - r.since) : "") +
           "</p>" +
-          (r.status === "offline" && !stale
+          (r.cycling
+            ? "<p>Online within three minutes of this reading. Relay marks it offline after three minutes without a sighting.</p>"
+            : "") +
+          (r.status === "offline" && !r.cycling && !stale
             ? "<p>Wake the machine, then start its service from the runner folder:" +
               command(restart(r), "detail") +
               "</p>"

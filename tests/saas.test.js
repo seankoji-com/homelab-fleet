@@ -164,7 +164,7 @@ test("sign-up is closed and billing is off unless switched on", async () => {
 });
 
 test("signed-out visitors, other sites and forged forms get nothing", async () => {
-  const { relay, base } = await local(),
+  const { base } = await local(),
     out = browser(base);
   for (const path of ["/fleet", "/history"])
     assert.equal((await out.get(path)).status, 401);
@@ -220,7 +220,7 @@ test("signed-out visitors, other sites and forged forms get nothing", async () =
 });
 
 test("a recovery code works once and signs out other browsers", async () => {
-  const { relay, base } = await local(),
+  const { base } = await local(),
     a = await browser(base).join("Acme House"),
     other = browser(base),
     next = "another long password";
@@ -395,7 +395,7 @@ test("a killed server restarts with sessions, history and open alerts, and the c
   const path = join(dir, "restart.sqlite"),
     hub = await fakeGitHub({ owner: "acme", token: "t1" }),
     box = await inbox();
-  let server = await serve({ RELAY_DB: path });
+  const server = await serve({ RELAY_DB: path });
   const port = new URL(server.base).port,
     a = await browser(server.base).join("Acme House");
   hub.runner("tower", linux, "busy");
@@ -425,7 +425,7 @@ test("a killed server restarts with sessions, history and open alerts, and the c
   // Work finishes while Relay is down.
   live.end = Date.now();
   await collector.until(/could not be reached/);
-  server = await serve({ RELAY_DB: path, PORT: port });
+  await serve({ RELAY_DB: path, PORT: port });
   await until(async () =>
     (await a.json("/fleet")).recent?.some((j) => j.name === "Build"),
   );
@@ -457,7 +457,7 @@ test("a killed server restarts with sessions, history and open alerts, and the c
 });
 
 test("the collector reports a rejected token, stops using it, and resumes when it is replaced", async () => {
-  const { relay, base } = await local(),
+  const { base } = await local(),
     hub = await fakeGitHub({ owner: "acme", token: "good" }),
     a = await browser(base).join("Acme House"),
     m = machine(dir, "token", "good");

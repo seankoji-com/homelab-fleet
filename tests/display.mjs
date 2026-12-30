@@ -119,7 +119,7 @@ const at = Date.UTC(2026, 11, 30, 3, 0),
       feed(
         [],
         free.map((r) => ({ ...r, status: "offline" })),
-        readings(700),
+        readings(700).slice(0, -3),
         {
           coverage: 14,
           total: 40,
@@ -128,6 +128,38 @@ const at = Date.UTC(2026, 11, 30, 3, 0),
       /^None seen waiting\. No runner is online\./,
       /The next job will wait/,
       /Keeping up/,
+    ],
+    "cycling": [
+      feed(
+        [],
+        ["bosgame-linux-alpha", "imac-linux-alpha", "imac-linux-beta",
+          "maclab-macos-alpha", "optiplex-linux-alpha"].map((name, i) => ({
+          name, status: i === 1 || i === 2 ? "offline" : "online", busy: false,
+          labels: i === 3 ? ["macOS", "ARM64", "host-maclab", "xcode"]
+            : i === 1 || i === 2 ? ["Linux", "X64", "host-imac", "imac-wsl"]
+            : [...labels, name.split("-")[0]],
+        })),
+        Array.from({ length: 600 }, (_, i) => [
+          at - (600 - i) * 75000, 0, 0, 5,
+          [
+            ["bosgame-linux-alpha", i % 3 === 0],
+            ["imac-linux-alpha", i % 4 === 0],
+            ["imac-linux-beta", i % 5 === 0],
+            ["maclab-macos-alpha", i % 10 === 0],
+            ["optiplex-linux-alpha", i % 8 === 0],
+          ],
+        ]),
+      ),
+      /^Nothing waiting\. Keeping up\./,
+      /3 idle, 2 cycling/,
+      /offline|host-imac|imac-wsl|No waiting matches|svc\.sh/i,
+    ],
+    "cycling-queue": [
+      feed([waits(1, 1)], [{ ...free[0], name: "mint-linux", status: "offline" }],
+        [[at - 75000, 0, 0, 1, [["mint-linux", true]]]]),
+      /^1 waiting, oldest .*Waiting for a runner to reconnect/,
+      /host-maclab-linux/,
+      /svc\.sh|No runner is online/,
     ],
     "partial-behind": [
       feed(
@@ -143,7 +175,7 @@ const at = Date.UTC(2026, 11, 30, 3, 0),
     "all-checked": [
       feed([], free, readings(700)),
       /^Nothing waiting\. Keeping up\./,
-      /No job is waiting for a runner\..*Busy 0% of the last day/,
+      /No job is waiting for a runner\..*Busy 0% · last 24h/,
       /None seen/,
     ],
     // Three readings are about four minutes, which is neither a day nor proof that a runner sits idle.
@@ -151,7 +183,7 @@ const at = Date.UTC(2026, 11, 30, 3, 0),
       feed([waits(1, 26)], free, readings(3)),
       /^1 waiting, oldest 26m .*A matching runner looks free\./,
       /looks free, but this has not started.*Busy 0% of 3 readings so far/,
-      /last day|can’t start/,
+      /last day|last 24h|can’t start/,
     ],
     "other-states": [
       feed([], free, readings(700), { other: 3 }),
@@ -240,6 +272,22 @@ try {
         await q.screenshot({
           path: out + "/honest-" + width + "-" + name + ".png",
         });
+        if (name === "cycling-queue") {
+          assert.equal(await q.locator(".act.haze-edge").count(), 1);
+          assert.equal(await q.locator(".machine .pair b").innerText(), "mint-linux");
+          assert.match(await q.locator(".machine").innerText(), /host-maclab-linux/);
+        }
+        if (name === "cycling") {
+          const card = q.locator('[data-host="imac-linux-alpha"]');
+          assert.equal(await card.locator(".pair b").innerText(), "Alpha");
+          assert.equal(await card.locator(".relay-mark").count(), 2);
+          await q.locator("#capacity").screenshot({ path: out + "/cards-" + width + ".png" });
+          await card.click();
+          const detail = await q.locator("#detail").innerText();
+          assert.match(detail, /imac-linux-alpha/);
+          assert.match(detail, /host-imac/);
+          assert.doesNotMatch(detail, /svc\.sh/);
+        }
         if (name === "rotating-stuck") {
           const y = await q
             .locator("#queue .row")
@@ -333,6 +381,15 @@ try {
     );
   await page.route("**/*", (r) => r.abort());
   await page.setContent(template("live"));
+  const clipped = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    return ["tower", "tower-glass"].filter((model) => {
+      drawMachine(canvas, model, "idle");
+      const top = canvas.getContext("2d").getImageData(0, 0, canvas.width, 1);
+      return top.data.some((value, i) => i % 4 === 3 && value > 0);
+    });
+  });
+  assert.deepEqual(clipped, [], "tower avatars must clear the top edge");
   await page.evaluate(() => {
     document.head.append(...document.body.querySelectorAll("style"));
     document.body.innerHTML = "";
@@ -348,11 +405,7 @@ try {
       el.style = "width:140px;height:113px;display:block;margin:auto";
       card.append(el, hardware(kind));
       document.body.append(card);
-      c = el.getContext("2d");
-      c.scale(2, 2);
-      c.translate(76, 79);
-      deck(86, 55);
-      machineModel(kind, 7, -3, 76, { k: "busy", fill: 0.78 });
+      drawMachine(el, ownMachine(kind)[0], "busy", [], { name: kind, fill: 0.78 });
     }
   });
   assert.deepEqual(
