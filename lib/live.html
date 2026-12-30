@@ -1293,7 +1293,7 @@
       el.height = 226;
       c = el.getContext("2d");
       c.scale(2, 2);
-      c.translate(70, model === "desktop" ? 85 : 74);
+      c.translate(70, model === "desktop" || model === "tower-glass" ? 85 : 74);
       lights = [];
       hits = [];
       machineModel(o.name || "", 4, -3, 82, {
@@ -1689,6 +1689,7 @@
       if (!up.length && matches.some((r) => r.cycling))
         return {
           kind: "cycling",
+          blocked: false,
           wait,
           scope,
           runners: matches.map(runnerKey),
@@ -2131,11 +2132,14 @@
           verdict: "No runners are registered.",
           hint: "Relay can’t see a self-hosted runner here, so a job that asks for one would wait.",
         };
-      if (!up.length && lasting.length && lasting.every((r) => r.cycling))
+      if (!up.length && lasting.some((r) => r.cycling))
         return {
           state: "cycling",
           verdict: "Waiting for runners to reconnect.",
-          hint: "All were online within the last three minutes. None can take a job yet.",
+          hint: down.length
+            ? count(down.length, "other runner") + (down.length === 1 ? " is" : " are") +
+              " offline. No runner can take a job yet."
+            : "No runner can take a job yet. Relay checks again on the next reading.",
         };
       if (!up.length)
         return {
@@ -2617,7 +2621,7 @@
                   .replace(/^./, (c) => c.toLowerCase()));
       }
       // Biggest cost first: job count times age. What never clears by itself counts five times a queue that is moving.
-      const weight = { slow: 1, busy: 1, ready: 0.2, starting: 0.2 },
+      const weight = { slow: 1, busy: 1, ready: 0.2, starting: 0.2, cycling: 0.2 },
         actions = [...groups.values()].sort(
           (a, b) => b.cost * (weight[b.kind] ?? 5) - a.cost * (weight[a.kind] ?? 5),
         );
@@ -2798,15 +2802,17 @@
     function cardName(name) {
       if (!ownMachine(name)) return name;
       const slot = /^[^-]+-(?:(?:linux|macos|windows)-)?([a-z]+)$/i.exec(name)?.[1];
-      return slot ? slot[0].toUpperCase() + slot.slice(1) : name;
+      if (!slot || /^(linux|macos|windows)$/i.test(slot)) return name;
+      return slot[0].toUpperCase() + slot.slice(1);
     }
     function cardTags(r) {
       if (!ownMachine(r.name)) return runnerTags(r.labels);
       const host = r.name.toLowerCase().split("-")[0];
       return runnerTags(r.labels.filter((label) => {
         const l = label.toLowerCase();
-        return !l.startsWith("host-") && l !== "self-hosted" &&
-          l !== host && l !== host + "-wsl";
+        return !["self-hosted", host, host + "-wsl", "host-" + host,
+          "host-" + host + "-linux", "host-" + host + "-macos",
+          "host-" + host + "-windows"].includes(l);
       }));
     }
     const word = (r) =>
@@ -3283,7 +3289,9 @@
       const card = (a) => {
         const run = ["lost", "slow"].includes(a.kind),
           edge =
-            a.kind === "ready"
+            a.kind === "cycling"
+              ? "haze"
+              : a.kind === "ready"
               ? "teal"
               : a.blocked === false && !a.late
                 ? "gold"
@@ -3317,7 +3325,7 @@
           "</p>" +
           (a.todo
             ? '<p class="' +
-              (edge === "teal" ? "" : "gold") +
+              (edge === "teal" || edge === "haze" ? "" : "gold") +
               '">' +
               ticks(a.todo) +
               command(a.command, a.group) +

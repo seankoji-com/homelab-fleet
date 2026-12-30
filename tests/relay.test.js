@@ -17,6 +17,7 @@ test("private runner cycles never count as capacity or hide a lost job", () => {
   assert.equal(diagnose(read(75000), now).state, "cycling");
   const waiting = diagnose(read(179999, [job]), now);
   assert.equal(waiting.state, "cycling");
+  assert.equal(waiting.actions[0].blocked, false);
   assert.equal(waiting.actions[0].command, undefined);
   const mixed = read(75000, [job]);
   mixed.runners.push({ name: "imac-linux-beta", labels, status: "offline" });
@@ -24,12 +25,21 @@ test("private runner cycles never count as capacity or hide a lost job", () => {
   assert.equal(action.kind, "cycling");
   assert.match(action.why, /beta is offline/);
   assert.equal(action.command, undefined);
+  mixed.queued = [];
+  const empty = diagnose(mixed, now);
+  assert.equal(empty.state, "cycling");
+  assert.match(empty.hint, /1 other runner is offline/);
+  assert.equal(empty.command, "");
   assert.equal(diagnose(read(180000, [job]), now).actions[0].kind, "offline");
   assert.equal(diagnose(read(null), now).state, "dark");
   assert.equal(diagnose(read(75000, [], "online"), now).state, "clear");
   const lost = read(75000, [{ ...job, runner: name, start: now - 30000, status: "in_progress" }]);
   assert.equal(lost.runners[0].cycling, undefined);
   assert.equal(diagnose(lost, now).actions[0].kind, "lost");
+  const stale = read(75000, [{ ...lost.running[0], seen: now - 181000 }]);
+  assert.equal(stale.running.length, 0);
+  assert.equal(stale.incomplete, true);
+  assert.equal(stale.runners[0].cycling, undefined);
 });
 test("requires owner, app, signed access token, canonical host, exact audience, issuer and expiry", async () => {
   const { privateKey, publicKey } = await generateKeyPair("RS256");

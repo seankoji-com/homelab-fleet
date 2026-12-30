@@ -37,6 +37,11 @@ export function snapshot(state, runners, now) {
     .filter((j) => j.status === "queued" && !j.runner)
     .sort((a, b) => a.created - b.created);
   const running = active.filter((j) => j.status === "in_progress");
+  // A stale job drops out of the live list before we know how it ended.
+  const unfinished = new Set(
+    jobs.filter((j) => !j.end && j.status !== "completed" && j.runner)
+      .map((j) => j.runner),
+  );
   const cutoff = now - 600000;
   const after = (t) => t > cutoff && t <= now;
   const events = {
@@ -103,7 +108,7 @@ export function snapshot(state, runners, now) {
       r.status === "offline" &&
       recentlyOnline.has(r.name) &&
       !r.busy &&
-      !running.some((j) => j.runner === r.name)
+      !unfinished.has(r.name)
         ? { ...r, cycling: true }
         : r,
     ),

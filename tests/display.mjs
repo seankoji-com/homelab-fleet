@@ -154,6 +154,13 @@ const at = Date.UTC(2026, 11, 30, 3, 0),
       /3 idle, 2 cycling/,
       /offline|host-imac|imac-wsl|No waiting matches|svc\.sh/i,
     ],
+    "cycling-queue": [
+      feed([waits(1, 1)], [{ ...free[0], name: "mint-linux", status: "offline" }],
+        [[at - 75000, 0, 0, 1, [["mint-linux", true]]]]),
+      /^1 waiting, oldest .*Waiting for a runner to reconnect/,
+      /host-maclab-linux/,
+      /svc\.sh|No runner is online/,
+    ],
     "partial-behind": [
       feed(
         [waits(1, 40), waits(2, 30)],
@@ -265,6 +272,11 @@ try {
         await q.screenshot({
           path: out + "/honest-" + width + "-" + name + ".png",
         });
+        if (name === "cycling-queue") {
+          assert.equal(await q.locator(".act.haze-edge").count(), 1);
+          assert.equal(await q.locator(".machine .pair b").innerText(), "mint-linux");
+          assert.match(await q.locator(".machine").innerText(), /host-maclab-linux/);
+        }
         if (name === "cycling") {
           const card = q.locator('[data-host="imac-linux-alpha"]');
           assert.equal(await card.locator(".pair b").innerText(), "Alpha");
